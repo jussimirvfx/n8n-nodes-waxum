@@ -103,3 +103,66 @@ test('documentos inválidos e consulta de grupo são bloqueados sem HTTP', async
     const f = fake(); await assert.rejects(sendText({ ...input, ...changed }, f.request)); assert.equal(f.calls.length, 0);
   }
 });
+
+const receiptInput = { ...input, options: { deliveryTimeoutSeconds: 5 } };
+const lid = '123456789012345@lid';
+function receiptFixture(receipt, to = lid) {
+  const f = fake({response: {status: 'sent', message_id: 'TEST-123', to}});
+  const request = async (method, path, body, timeoutMs) => {
+    if (!path.includes('/store/chats/')) return f.request(method, path, body);
+    assert.equal(method, 'GET');
+    assert.ok(timeoutMs > 0 && timeoutMs <= 2000);
+    f.calls.push({method, path});
+    if (path.endsWith('/receipts')) return receipt?.participants ?? [];
+    return {id: 'TEST-123', chat_jid: to, from_me: true, ...receipt};
+  };
+  return {request, calls: f.calls};
+}
+
+test('confirma a entrega pelo LID registrado pelo provedor e só faz um envio', async () => {
+  const f = receiptFixture({status: 3});
+  const response = await sendText(receiptInput, f.request);
+  assert.equal(response.deliveryStatus, 'delivered');
+  assert.equal(response.deliveryScope, 'recipient');
+  assert.equal(response.data.status, 'DELIVERY_ACK');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+  assert.match(f.calls.at(-1).path, /123456789012345%40lid\/messages\/TEST-123$/);
+});
+
+test('aceite sem recibo deixa o ID disponível na falha e não repete o envio', async () => {
+  const f = receiptFixture({status: 2});
+  await assert.rejects(sendText(receiptInput, f.request, async () => {}), error => {
+    assert.equal(error.code, 'DELIVERY_UNCONFIRMED');
+    assert.deepEqual(error.delivery, {accepted: true, messageId: 'TEST-123', deliveryStatus: 'unconfirmed'});
+    return true;
+  });
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+  assert.ok(f.calls.filter(c => c.path.includes('/store/chats/')).length > 1);
+});
+
+test('um recibo de outra mensagem ou de uma mensagem recebida não confirma a entrega', async () => {
+  for (const fields of [{id: 'OTHER'}, {chat_jid: '999999999999@lid'}, {from_me: false}]) {
+    const f = receiptFixture({status: 4, ...fields});
+    await assert.rejects(sendText(receiptInput, f.request), {code: 'DELIVERY_RECEIPT_MISMATCH'});
+  }
+});
+
+test('a confirmação de grupo exige recibo de um participante', async () => {
+  const group = '120363123456789@g.us';
+  const partial = receiptFixture({status: 3}, group);
+  await assert.rejects(sendText({...receiptInput, to: group}, partial.request, async () => {}), {code: 'DELIVERY_UNCONFIRMED'});
+  const delivered = receiptFixture({status: 3, participants: [{status: 4, user_jid: lid}]}, group);
+  const response = await sendText({...receiptInput, to: group}, delivered.request);
+  assert.equal(response.deliveryStatus, 'read');
+  assert.equal(response.deliveryScope, 'at_least_one_participant');
+});
+
+test('o modo com recibo bloqueia o modelo literal e a prévia continua sem enviar', async () => {
+  const f = receiptFixture({status: 3});
+  await assert.rejects(sendText({...receiptInput, text: 'Nome: {{ $json.data.name }}'}, f.request),
+    {code: 'UNRESOLVED_EXPRESSION'});
+  assert.equal(f.calls.length, 0);
+  const preview = await sendText({...receiptInput, options: {...receiptInput.options, validationOnly: true}}, f.request);
+  assert.equal(preview.dryRun, true);
+  assert.ok(f.calls.every(c => !c.path.includes('/messages/')));
+});

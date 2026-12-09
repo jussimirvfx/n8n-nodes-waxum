@@ -1,6 +1,6 @@
 import { sleep as n8nSleep } from 'n8n-workflow';
 export type Json = Record<string, unknown>;
-export type Request = (method: 'GET' | 'POST', path: string, body?: Json) => Promise<unknown>;
+export type Request = (method: 'GET' | 'POST', path: string, body?: Json, timeoutMs?: number) => Promise<unknown>;
 export interface SendInput {
   sessionId: string;
   to: string;
@@ -9,11 +9,14 @@ export interface SendInput {
   media?: string;
   fileName?: string;
   caption?: string;
-  options?: { validationOnly?: boolean; expectedSenderPhone?: string; delayMs?: number; linkPreview?: boolean };
+  options?: { validationOnly?: boolean; expectedSenderPhone?: string; delayMs?: number; linkPreview?: boolean; deliveryTimeoutSeconds?: number };
 }
 
+type DeliveryStatus = 'unconfirmed' | 'delivered' | 'read' | 'failed';
+type DeliveryFailure = { accepted: true; messageId: string; deliveryStatus: 'unconfirmed' | 'failed' };
+
 export class WaxumError extends Error {
-  constructor(public readonly code: string, message: string, public readonly uncertain = false) {
+  constructor(public readonly code: string, message: string, public readonly uncertain = false, public readonly delivery?: DeliveryFailure) {
     super(message);
     this.name = 'WaxumError';
   }
@@ -99,6 +102,87 @@ export function recipient(value: string): { to: string; group: boolean } {
   return { to: digits, group: false };
 }
 
+export function deliveryTimeout(value: number | undefined): number {
+  const seconds = value ?? 0;
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 60) {
+    fail('INVALID_DELIVERY_TIMEOUT', 'Enter a delivery confirmation timeout from 0 to 60 seconds.');
+  }
+  return seconds * 1000;
+}
+
+export function assertResolvedText(...values: unknown[]): void {
+  if (values.some(value => typeof value === 'string' && /\{\{\s*\$(?:json\b|input\b|item\b|node\b|\()/.test(value))) {
+    fail('UNRESOLVED_EXPRESSION', 'The message contains an unevaluated n8n expression. No message was sent.');
+  }
+}
+
+function storedJid(value: string): string | undefined {
+  if (/^\d{5,30}(?:-\d{5,20})?@g\.us$/.test(value)) return value;
+  if (/^\d{5,30}(?::\d+)?@(?:s\.whatsapp\.net|lid)$/.test(value)) return value;
+  if (/^\d{10,15}$/.test(value)) return value + '@s.whatsapp.net';
+  return undefined;
+}
+
+/** After acceptance, only read this message's receipt. Never repeat the send. */
+export async function confirmDelivery(
+  path: string, canonicalTo: string, response: Json, timeoutMs: number, request: Request, sleep = n8nSleep,
+): Promise<Exclude<DeliveryStatus, 'failed'>> {
+  if (!timeoutMs) return 'unconfirmed';
+  const id = response.message_id;
+  if (typeof id !== 'string' || !id.trim() || id.length > 255 || response.status !== 'sent') {
+    fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
+  }
+  const pending = (code: string, message: string, deliveryStatus: DeliveryFailure['deliveryStatus'] = 'unconfirmed') => {
+    throw new WaxumError(code, message + ' Message ID: ' + id, true, {accepted: true, messageId: id, deliveryStatus});
+  };
+  const expected = storedJid(canonicalTo);
+  const actual = typeof response.to === 'string' ? storedJid(response.to) : expected;
+  if (!expected || !actual) return pending('DELIVERY_CHAT_UNKNOWN', 'Waxum accepted the message, but the receipt chat could not be identified.');
+  const group = expected.endsWith('@g.us');
+  if (group !== actual.endsWith('@g.us') || (group && actual !== expected) ||
+      (expected.endsWith('@lid') && actual.endsWith('@lid') && actual !== expected) ||
+      (expected.endsWith('@s.whatsapp.net') && actual.endsWith('@s.whatsapp.net') &&
+        phoneKey(expected.split('@')[0]) !== phoneKey(actual.split('@')[0]))) {
+    return pending('DELIVERY_CHAT_MISMATCH', 'Waxum accepted the message, but the receipt chat does not match the recipient.');
+  }
+  const route = path + '/store/chats/' + encodeURIComponent(actual) + '/messages/' + encodeURIComponent(id);
+  const interval = 2500;
+  const deadline = performance.now() + timeoutMs;
+  const deadlineRemaining = () => Math.max(0, Math.floor(deadline - performance.now()));
+  const read = async (suffix = '') => {
+    const remaining = deadlineRemaining();
+    if (!remaining) return undefined;
+    try { return await request('GET', route + suffix, undefined, Math.min(remaining, 2000)); }
+    catch { return undefined; }
+  };
+  const attempts = Math.ceil(timeoutMs / interval) + 1;
+  for (let attempt = 0; attempt < attempts && deadlineRemaining(); attempt++) {
+    const message = object(await read());
+    if (message.id === id && message.chat_jid === actual && message.from_me === true) {
+      if (message.status === 0) return pending('DELIVERY_FAILED', 'Waxum accepted the message, but recorded a delivery failure.', 'failed');
+      const receipts = group ? await read('/receipts') : undefined;
+      const statuses = group
+        ? (Array.isArray(receipts) ? receipts.map(object)
+          .filter(receipt => typeof receipt.user_jid === 'string' && !receipt.user_jid.endsWith('@g.us') && storedJid(receipt.user_jid))
+          .map(receipt => receipt.status) : [])
+        : [message.status];
+      if (statuses.some(status => status === 4 || status === 5)) return 'read';
+      if (statuses.includes(3)) return 'delivered';
+    } else if (message.id !== undefined) {
+      return pending('DELIVERY_RECEIPT_MISMATCH', 'Waxum returned a receipt record that does not match this outgoing message.');
+    }
+    const remaining = deadlineRemaining();
+    const canCheckAgain = attempt + 1 < attempts && remaining > 500;
+    const pause = canCheckAgain ? Math.min(interval, remaining - 500) : remaining;
+    if (pause > 0) {
+      try { await sleep(pause); }
+      catch { return pending('DELIVERY_CHECK_CANCELLED', 'Waxum accepted the message, but receipt verification stopped.'); }
+    }
+    if (!canCheckAgain) break;
+  }
+  return pending('DELIVERY_UNCONFIRMED', 'Waxum accepted the message, but WhatsApp delivery was not confirmed within the selected time. Check the receipt before any retry.');
+}
+
 /** No message POST is retried: a lost response can still mean WhatsApp accepted the send. */
 export async function sendText(input: SendInput, request: Request, sleep = n8nSleep): Promise<Json> {
   const sessionId = input.sessionId.trim();
@@ -114,6 +198,8 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) fail('INVALID_DOCUMENT_URL', 'Enter a valid document URL.');
   }
   const options = input.options ?? {};
+  const timeout = operation === 'check' ? 0 : deliveryTimeout(options.deliveryTimeoutSeconds);
+  if (timeout) assertResolvedText(input.text, input.caption);
   const delayMs = options.delayMs ?? 0;
   if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 10000) fail('INVALID_DELAY', 'Enter a delay from 0 to 10,000 ms.');
   await checkSession(sessionId, options.expectedSenderPhone, request);
@@ -139,8 +225,10 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   if (response.status !== 'sent' || typeof response.message_id !== 'string' || !response.message_id.trim()) {
     fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
   }
-  return { success: true, provider: 'waxum', accepted: true, deliveryStatus: 'unconfirmed',
+  const deliveryStatus = await confirmDelivery(path, canonicalTo, response, timeout, request, sleep);
+  return { success: true, provider: 'waxum', accepted: true, deliveryStatus,
+    ...(timeout ? { deliveryScope: target.group ? 'at_least_one_participant' : 'recipient' } : {}),
     data: { key: { id: response.message_id, fromMe: true, remoteJid: target.group ? target.to : target.to + '@s.whatsapp.net' },
       message: operation === 'text' ? { conversation: input.text } : { documentMessage: { fileName: input.fileName, caption: input.caption } }, messageTimestamp: response.timestamp ?? null,
-      status: 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo } };
+      status: deliveryStatus === 'read' ? 'READ' : deliveryStatus === 'delivered' ? 'DELIVERY_ACK' : 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo } };
 }

@@ -4,7 +4,8 @@ import { WaxumV4 } from './WaxumV4';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
+import { apiBase, assertResolvedText, confirmDelivery, deliveryTimeout, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
+import { deliveryTimeoutOption } from './properties';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -15,6 +16,8 @@ const validatedOptions = OPERATIONS.map(([value, name]) => ({value, name, action
 const byId = new Map(actions.map(action => [action.id, action]));
 const globalActions = actions.filter(action => !action.path.includes('{sid}')).map(action => action.id);
 const isAvailable = (action: CatalogAction, channel: ApiChannel) => !action.channel || action.channel === channel;
+const supportsDelivery = (action: CatalogAction) => action.group === 'send' && action.method === 'POST' &&
+  action.path.includes('{sid}/messages/') && action.fields.some(field => field.name === 'to');
 const argName = (field: CatalogField) => 'arg_' + field.name;
 const resourceId = (channel: ApiChannel, group: string) => channel + ':' + group;
 
@@ -96,6 +99,10 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6): INodeProp
     }
   }
   properties.push(...actions.flatMap(operationFields));
+  properties.push({...deliveryTimeoutOption, displayOptions: {show: {
+    ...(nativeResources ? {resource: ['web:send']} : {apiChannel: ['web'], category: ['send']}),
+    operation: actions.filter(action => supportsDelivery(action) && isAvailable(action, 'web')).map(action => action.id),
+  }}});
   properties.push({displayName: 'Confirm Sensitive Operation', name: 'confirmAction', type: 'boolean',
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
@@ -185,6 +192,12 @@ export class WaxumV5 extends WaxumV4 {
         const selected = this.getNodeParameter('sessionId', index, '');
         const sessionId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
         const parts = await requestParts(this, index, action, sessionId, channel);
+        const timeout = channel === 'web' && supportsDelivery(action)
+          ? deliveryTimeout(Number(this.getNodeParameter('deliveryTimeoutSeconds', index, 0))) : 0;
+        const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
+        if (timeout && sendField('send_at')) fail('DELIVERY_SCHEDULED_UNSUPPORTED', 'Delivery confirmation requires an immediate send.');
+        if (timeout) assertResolvedText(sendField('text'), sendField('body_text'), sendField('content_text'), sendField('caption'));
+        const expectedChat = timeout ? destination(required(sendField('to'), 'Recipient')).to : '';
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
@@ -225,8 +238,13 @@ export class WaxumV5 extends WaxumV4 {
         const reply = object(data);
         const buttonAccepted = (operation === 'send/buttons' || operation === 'send/quick-reply') &&
           reply.status === 'sent' && typeof reply.message_id === 'string' && reply.message_id.length > 0;
+        const deliveryStatus = timeout
+          ? await confirmDelivery(path, expectedChat, reply, timeout, (method, url, _body, timeoutMs) =>
+            request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}))
+          : 'unconfirmed';
         results.push({json: {success: true, provider: 'waxum', operation, data,
-          ...(buttonAccepted ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
+          ...(buttonAccepted || timeout ? {accepted: true, deliveryStatus} : {}),
+          ...(timeout ? {deliveryScope: expectedChat.endsWith('@g.us') ? 'at_least_one_participant' : 'recipient'} : {}),
           waxum: {sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
@@ -238,7 +256,8 @@ export class WaxumV5 extends WaxumV4 {
               'Waxum did not confirm the operation. Check the result before retrying.';
         const detail = new NodeOperationError(this.getNode(), message, {itemIndex: index, description: code});
         if (!this.continueOnFail()) throw detail;
-        results.push({json: {success: false, error: message, code}, pairedItem: {item: index},
+        results.push({json: {success: false, error: message, code,
+          ...(error instanceof WaxumError && error.delivery ? {uncertain: error.uncertain, ...error.delivery} : {})}, pairedItem: {item: index},
           ...(this.getNode().onError === 'continueErrorOutput' ? {error: detail} : {})});
       }
     }

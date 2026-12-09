@@ -5,6 +5,12 @@ function field(displayName: string, name: string, type: INodeProperties['type'],
   return {displayName, name, type, default: value as INodeProperties['default'], displayOptions: {show: {operation: operations}}, ...extra};
 }
 
+export const deliveryTimeoutOption: INodeProperties = {
+  displayName: 'Delivery Confirmation Timeout (Seconds)', name: 'deliveryTimeoutSeconds', type: 'number',
+  default: 0, typeOptions: { minValue: 0, maxValue: 60 },
+  description: 'Use 0 to complete after Waxum accepts the send. Use a positive value to wait for delivery to the recipient or at least one group participant.',
+};
+
 export const properties: INodeProperties[] = [
   {displayName: 'Operation', name: 'operation', type: 'options', noDataExpression: true, default: 'text',
     options: OPERATIONS.map(([value, name]) => ({name, value, action: name}))},
@@ -44,6 +50,7 @@ export const properties: INodeProperties[] = [
   field('Received Media Metadata', 'mediaMetadata', 'json', '{}', ['downloadMedia'], {required: true, description: 'Object with direct_path, media_key, file_sha256, file_enc_sha256, file_length, and media_type'}),
   field('Output Binary Field', 'outputBinaryProperty', 'string', 'data', ['downloadMedia'], {required: true}),
   {displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
+    deliveryTimeoutOption,
     {displayName: 'Delay Before Action (Ms)', name: 'delayMs', type: 'number', typeOptions: {minValue: 0, maxValue: 10000}, default: 0},
     {displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Phone number that must be connected to the session'},
     {displayName: 'Link Preview', name: 'linkPreview', type: 'boolean', default: false},
