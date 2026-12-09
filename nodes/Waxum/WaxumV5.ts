@@ -37,8 +37,10 @@ function operationFields(action: CatalogAction): INodeProperties[] {
       number: 'number', json: 'json', select: 'options'}[field.type] as INodeProperties['type'];
     const defaultValue = field.default ?? (field.type === 'checkbox' ? false
       : field.type === 'select' ? field.options?.[0] ?? '' : field.type === 'file' ? 'data' : '');
+    const isOptionalSendSetting = action.group === 'send' && !field.required && !field.in_path &&
+      (field.name === 'link_preview' || field.name === 'send_at');
     return {
-      name: argName(field), displayName: field.label || field.name, type,
+      name: argName(field), displayName: field.label || field.name, type: isOptionalSendSetting ? 'hidden' : type,
       default: defaultValue, required: field.required || field.in_path,
       displayOptions: {show: {operation: [action.id]}},
       placeholder: field.placeholder,

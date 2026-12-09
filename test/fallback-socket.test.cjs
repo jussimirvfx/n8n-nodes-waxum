@@ -253,3 +253,29 @@ test('a configuração da reserva fornece a prioridade escolhida e rejeita valor
   assert.equal(data.response.priority,2);
   await assert.rejects(node.supplyData.call(contextForPriority(0),0),{code:'INVALID_FALLBACK_PRIORITY'});
 });
+
+
+test('envios ocultam prévia e horário no editor e preservam valores salvos', () => {
+  const main = makeMain({arg_link_preview:true,arg_send_at:'2030-01-01T00:00:00Z'},9);
+  const description = nodeTypes.getByNameAndVersion(mainType,9).description;
+  const saved = NodeHelpers.getNodeParameters(description.properties,main.parameters,true,false,main,description);
+  for (const key of ['arg_link_preview','arg_send_at']) {
+    const fields = description.properties.filter(field=>field.name===key
+      && field.displayOptions?.show?.operation?.includes('send/text'));
+    assert.ok(fields.length);
+    assert.ok(fields.every(field=>field.type==='hidden'));
+    assert.equal(saved[key],main.parameters[key]);
+  }
+  const older = makeMain({operation:'text',options:{linkPreview:true}},2);
+  const legacy = nodeTypes.getByNameAndVersion(mainType,2).description;
+  const original = NodeHelpers.getNodeParameters(legacy.properties,older.parameters,true,false,older,legacy);
+  const fields = legacy.properties.filter(field=>field.name==='options')
+    .flatMap(field=>field.options).filter(field=>field.name==='linkPreview');
+  assert.ok(fields.length);
+  assert.ok(fields.every(field=>field.type==='hidden'));
+  assert.equal(original.options.linkPreview,true);
+
+  const blastStart = description.properties.find(field=>field.name==='arg_send_at'
+    && field.displayOptions?.show?.operation?.includes('blast/create'));
+  assert.equal(blastStart.type,'string');
+});
