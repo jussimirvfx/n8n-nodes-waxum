@@ -11,7 +11,7 @@ const downstream = {id:'downstream', name:'Waxum fallback', type:'demo.waxumFall
 function harness({online = false, uncertain = false, send = {}, items, token = 'test-only-token'} = {}) {
   const instances = new Waxum();
   const node = instances.getNodeType(7);
-  const fallback = new WaxumFallback();
+  const fallback = new WaxumFallback().getNodeType(1);
   const calls = [], flow = {};
   const credentials = {baseUrl:'https://waxum.example',apiToken:token};
   const top = {
@@ -64,7 +64,7 @@ test('o n8n exibe a saída nativa de erro e a versão nova esconde a lista inter
   assert.ok(!version7.properties.some(field=>field.name==='fallbackSessions'));
   const outputs = NodeHelpers.getNodeOutputs({},upstream,version7);
   assert.deepEqual(outputs.map(out=>out.displayName),['Success','Error']);
-  const fallback = new WaxumFallback();
+  const fallback = new WaxumFallback().getNodeType(1);
   assert.ok(fallback.description.properties.some(field=>field.name==='sessionId'&&field.type==='resourceLocator'));
 });
 

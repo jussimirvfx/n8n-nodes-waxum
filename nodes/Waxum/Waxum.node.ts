@@ -14,7 +14,7 @@ export class Waxum extends VersionedNodeType {
       displayName: 'Waxum', name: 'waxum', icon: 'file:waxum.svg', group: ['output'],
       description: 'Work with WhatsApp messages, media, contacts, and sessions in Waxum',
       codex: { resources: { primaryDocumentation: [{ url: 'https://waxum.imtaqin.id/docs/category/api-reference/' }] } },
-      defaultVersion: 7, usableAsTool: true,
+      defaultVersion: 8, usableAsTool: true,
     };
     super({
       1: addLanguageSelector(new WaxumLegacy()),
@@ -24,6 +24,7 @@ export class Waxum extends VersionedNodeType {
       5: addLanguageSelector(new WaxumV5()),
       6: addLanguageSelector(new WaxumV5(6)),
       7: addLanguageSelector(enableFallbackOutput(new WaxumV5(7))),
+      8: addLanguageSelector(new WaxumV5(8)),
     }, description);
   }
 }

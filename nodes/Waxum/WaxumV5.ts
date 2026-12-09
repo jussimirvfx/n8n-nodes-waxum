@@ -2,9 +2,10 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertie
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
+import { fallbackInputs, fallbackSwitch, linkedFallback } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
-import { MAX_BINARY_BYTES, OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
+import { MAX_BINARY_BYTES, OPERATIONS, SEND_OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
 import { apiBase, canChangeSender, confirmSend, fail, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
 
 const channels = [
@@ -25,6 +26,7 @@ export function isCatalogSend(operation: string): boolean {
   const action = byId.get(operation);
   return Boolean(action && supportsDelivery(action));
 }
+const fallbackOperations = [...SEND_OPERATIONS, ...actions.filter(supportsDelivery).map(action => action.id)];
 const argName = (field: CatalogField) => 'arg_' + field.name;
 const resourceId = (channel: ApiChannel, group: string) => channel + ':' + group;
 
@@ -48,7 +50,7 @@ function operationFields(action: CatalogAction): INodeProperties[] {
   });
 }
 
-function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7): INodeProperties[] {
+function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): INodeProperties[] {
   const resources: INodePropertyOptions[] = [];
   const nativeResources = version >= 6;
   const properties: INodeProperties[] = [nativeResources
@@ -112,6 +114,7 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7): INode
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
     displayOptions: {show: {operation: actions.filter(action => action.confirm).map(action => action.id)}}});
+  if (version === 8) properties.push(...fallbackSwitch(fallbackOperations));
   return properties;
 }
 
@@ -168,9 +171,11 @@ async function requestParts(context: IExecuteFunctions, index: number, action: C
 }
 
 export class WaxumV5 extends WaxumV4 {
-  constructor(version: 5 | 6 | 7 = 5) {
+  constructor(version: 5 | 6 | 7 | 8 = 5) {
     super();
-    this.description = {...this.description, version, properties: catalogProperties(this.description.properties, version)};
+    this.description = {...this.description, version,
+      ...(version === 8 ? {inputs: fallbackInputs(fallbackOperations)} : {}),
+      properties: catalogProperties(this.description.properties, version)};
   }
 
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
@@ -200,14 +205,16 @@ export class WaxumV5 extends WaxumV4 {
         const parts = await requestParts(this, index, action, primaryId, channel);
         const sendsMessage = supportsDelivery(action);
         const sendOnWeb = channel === 'web' && sendsMessage;
-        const visualFallback = typeVersion >= 7 && sendsMessage && this.getNode().onError === 'continueErrorOutput';
+        const visualFallback = typeVersion === 7 && sendsMessage && this.getNode().onError === 'continueErrorOutput';
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
         const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const target = String(sendField('to') ?? '').trim();
         const attachedMediaId = channel === 'cloud' && ['image', 'video', 'audio', 'document', 'sticker']
           .some(key => object(sendField(key)).id);
-        const fallback = typeVersion < 7 && sendsMessage && canChangeSender(target, sendField('reply_to'), sendField('send_at')) && !attachedMediaId
-          ? this.getNodeParameter('fallbackSessions', index, {}) : undefined;
+        const eligibleFallback = sendsMessage && canChangeSender(target, sendField('reply_to'), sendField('send_at')) && !attachedMediaId;
+        const fallback = eligibleFallback
+          ? typeVersion < 7 ? this.getNodeParameter('fallbackSessions', index, {}) : linkedFallback(this, index)
+          : undefined;
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
         const request = this.helpers.httpRequestWithAuthentication.bind(this);

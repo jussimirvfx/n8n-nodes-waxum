@@ -42,26 +42,37 @@ export async function selectSender(
   primaryId: string, expectedPhone: string | undefined, fallback: unknown,
   check: (id: string, expectedPhone: string | undefined, hasFallback: boolean) => Promise<Json>,
 ) {
-  const sessions = object(fallback).sessions;
-  const reserved = new Set([primaryId]);
-  const candidates = [{id: primaryId, expectedPhone}];
-  if (Array.isArray(sessions)) {
-    for (const raw of sessions) {
+  const loadFallback = typeof fallback === 'function' ? fallback as () => Promise<unknown> : undefined;
+  const reserves = (configuration: unknown) => {
+    const sessions = object(configuration).sessions;
+    if (!Array.isArray(sessions)) return [];
+    const reserved = new Set([primaryId]);
+    return sessions.map(raw => {
       const {sessionId, expectedSenderPhone} = object(raw);
       const id = String(typeof sessionId === 'string' ? sessionId : object(sessionId).value ?? '').trim();
       sessionPath(id);
       if (reserved.has(id)) fail('DUPLICATE_FALLBACK_SESSION', 'Choose different primary and fallback sessions.');
       reserved.add(id);
-      candidates.push({id, expectedPhone: typeof expectedSenderPhone === 'string' ? expectedSenderPhone.trim() : undefined});
-    }
+      return {id, expectedPhone: typeof expectedSenderPhone === 'string' ? expectedSenderPhone.trim() : undefined};
+    });
+  };
+  const candidates = reserves(fallback);
+  const hasFallback = Boolean(loadFallback) || candidates.length > 0;
+  const isDisconnected = (error: unknown) => error instanceof WaxumError &&
+    error.code === 'SESSION_DISCONNECTED' && !error.uncertain;
+  try {
+    return {session: await check(primaryId, expectedPhone, hasFallback), sessionId:primaryId};
+  } catch (error) {
+    if (!hasFallback || !isDisconnected(error)) throw error;
   }
-  for (const {id, expectedPhone: phone} of candidates) {
+
+  for (const candidate of loadFallback ? reserves(await loadFallback()) : candidates) {
+    const {id, expectedPhone:phone} = candidate;
     try {
-      const session = await check(id, phone, candidates.length > 1);
-      return {session, sessionId: id, ...(id === primaryId ? {} : {fallbackFromSessionId: primaryId})};
+      const session = await check(id, phone, true);
+      return {session, sessionId:id, fallbackFromSessionId:primaryId};
     } catch (error) {
-      // Only a session preflight can switch senders. No POST has happened.
-      if (candidates.length === 1 || !(error instanceof WaxumError) || error.code !== 'SESSION_DISCONNECTED' || error.uncertain) throw error;
+      if (!isDisconnected(error)) throw error;
     }
   }
   return fail('FALLBACK_UNAVAILABLE', 'The primary and fallback sessions are disconnected. No message was sent.');
