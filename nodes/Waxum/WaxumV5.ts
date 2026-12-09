@@ -2,7 +2,7 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertie
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
-import { fallbackInputs, fallbackOutputs, fallbackResource, fallbackSwitch, linkedFallback,
+import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackResource, fallbackSwitch, linkedFallback,
   supplyFallbackSession } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
@@ -94,10 +94,10 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8 | 9
     }
   }
   if (version === 9) {
-    resources.push({name:'Fallback Session',value:fallbackResource});
+    resources.push({name:fallbackPortName,value:fallbackResource});
+    // Honor any sender check saved by the previous release without showing it on new reserves.
     properties.push({
-      displayName:'Expected Sender Phone Number', name:'expectedSenderPhone', type:'string', default:'',
-      description:'Sender phone number with country code. Sending is blocked if a different number is connected to the session.',
+      displayName:'Expected Sender Phone Number', name:'expectedSenderPhone', type:'hidden', default:'',
       displayOptions:{show:{resource:[fallbackResource]}},
     });
   }
@@ -187,7 +187,7 @@ export class WaxumV5 extends WaxumV4 {
       ...(version === 9 ? {
         outputs: fallbackOutputs(),
         subtitle: `={{ $parameter.resource === '${fallbackResource}'
-          ? ($parameter.interfaceLanguage === 'pt-BR' ? 'Instância fallback' : 'Fallback session')
+          ? '${fallbackPortName}'
           : $parameter.operation }}`,
       } : {}),
       properties: catalogProperties(this.description.properties, version)};
@@ -195,7 +195,7 @@ export class WaxumV5 extends WaxumV4 {
 
   async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
     if (this.getNode().typeVersion < 9 || this.getNodeParameter('resource', itemIndex, fallbackResource) !== fallbackResource) {
-      throw new NodeOperationError(this.getNode(), 'Choose Fallback Session in Category to use this Waxum node as a reserve.');
+      throw new NodeOperationError(this.getNode(), 'Choose Fallback Error in Category to use this Waxum node as a reserve.');
     }
     return supplyFallbackSession(this, itemIndex);
   }

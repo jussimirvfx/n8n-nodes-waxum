@@ -47,7 +47,7 @@ test('a chave nos parâmetros controla o encaixe inferior nativo', () => {
   assert.deepEqual(nodeTypes.getByNameAndVersion(reserveType,1).description.outputs,['main']);
 });
 
-function setup({primaryOnline=false, uncertain=false, parameters={}, substitute, typeVersion=8, reserveOverride=reserve}={}) {
+function setup({primaryOnline=false, uncertain=false, parameters={}, substitute, typeVersion=8, reserveOverride=reserve, onlineReserves=[reserveId]}={}) {
   const main = makeMain({enableFallback:true,...parameters},typeVersion);
   const primary = nodeTypes.getByNameAndVersion(mainType,typeVersion);
   const backup = nodeTypes.getByNameAndVersion(reserveOverride.type,reserveOverride.typeVersion);
@@ -64,7 +64,9 @@ function setup({primaryOnline=false, uncertain=false, parameters={}, substitute,
     getInputConnectionData:async(type,index)=>{
       requestedPorts.push({type,index});
       assert.equal(type,'ai_tool');
-      return substitute ?? (await backup.supplyData.call(supplyContext,index)).response;
+      if (substitute !== undefined) return substitute;
+      const {response}=await backup.supplyData.call(supplyContext,index);
+      return typeVersion === 8 ? response : [response];
     },
     continueOnFail:()=>false,
     helpers:{httpRequestWithAuthentication:async(name,options)=>{
@@ -73,7 +75,7 @@ function setup({primaryOnline=false, uncertain=false, parameters={}, substitute,
       if (options.method==='GET') {
         const id=path.split('/').at(-1);
         sessionChecks.push(id);
-        const online=id===reserveId||primaryOnline;
+        const online=id===mainId ? primaryOnline : onlineReserves.includes(id);
         return {id,status:online?'logged_in':'disconnected',is_logged_in:online,provider:'whatsapp_web'};
       }
       posts.push({path,body:options.body});
@@ -123,6 +125,11 @@ test('o seletor do conector aceita Waxum e o mesmo tipo muda de papel pela categ
   const [main,port]=fallbackPort({enableFallback:true},9);
   assert.equal(main,'main');
   assert.ok(port.filter.nodes.includes(mainType));
+  assert.equal(port.displayName,'Fallback Error');
+  assert.equal(port.maxConnections,undefined);
+  const senderGuard=description.properties.find(property=>property.name==='expectedSenderPhone'
+    && property.displayOptions?.show?.resource?.includes('fallback:session'));
+  assert.equal(senderGuard.type,'hidden');
   assert.ok(!port.filter.nodes.includes(reserveType));
   assert.deepEqual(fallbackPort({enableFallback:false},9),['main']);
   assert.ok(packageNodes[reserveType].description.hidden);
@@ -169,4 +176,50 @@ test('uma tentativa incerta no Waxum original não aciona a reserva', async () =
   await assert.rejects(f.run());
   assert.deepEqual(f.requestedPorts,[]);
   assert.equal(f.posts.length,1);
+});
+
+
+const reserveData = sessionId => ({kind:'waxum-fallback-session',sessionId,credentialId:'credential-1'});
+
+test('várias reservas seguem a ordem da conexão e preservam o destinatário e o texto', async () => {
+  const f=setup({
+    typeVersion:9,
+    substitute:[reserveData('reserva-1'),reserveData('reserva-2'),reserveData('reserva-3')],
+    onlineReserves:['reserva-2','reserva-3'],
+  });
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.sessionChecks,[mainId,'reserva-1','reserva-2']);
+  assert.deepEqual(f.posts,[{path:'/api/v1/sessions/reserva-2/messages/text',
+    body:{to:group,text:'Texto original',link_preview:false}}]);
+  assert.equal(sent.json.waxum.sessionId,'reserva-2');
+});
+
+test('resultado incerto na primeira reserva impede envio pela segunda', async () => {
+  const f=setup({
+    typeVersion:9,uncertain:true,
+    substitute:[reserveData('reserva-1'),reserveData('reserva-2')],
+    onlineReserves:['reserva-1','reserva-2'],
+  });
+  await assert.rejects(f.run());
+  assert.deepEqual(f.sessionChecks,[mainId,'reserva-1']);
+  assert.equal(f.posts.length,1);
+});
+
+test('credencial incorreta em qualquer reserva impede envio e não mistura servidores', async () => {
+  const f=setup({
+    typeVersion:9,
+    substitute:[reserveData(reserveId),{...reserveData('reserva-2'),credentialId:'outra'}],
+  });
+  await assert.rejects(f.run());
+  assert.deepEqual(f.sessionChecks,[mainId]);
+  assert.equal(f.posts.length,0);
+});
+
+test('a validação de número anteriormente salva na reserva continua ativa', async () => {
+  const configuredReserve={...originalWaxumReserve,
+    parameters:{...originalWaxumReserve.parameters,expectedSenderPhone:'5547999999999'}};
+  const f=setup({typeVersion:9,reserveOverride:configuredReserve});
+  await assert.rejects(f.run());
+  assert.deepEqual(f.sessionChecks,[mainId,reserveId]);
+  assert.equal(f.posts.length,0);
 });
