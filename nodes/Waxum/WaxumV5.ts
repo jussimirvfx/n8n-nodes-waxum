@@ -16,8 +16,11 @@ const validatedOptions = OPERATIONS.map(([value, name]) => ({value, name, action
 const byId = new Map(actions.map(action => [action.id, action]));
 const globalActions = actions.filter(action => !action.path.includes('{sid}')).map(action => action.id);
 const isAvailable = (action: CatalogAction, channel: ApiChannel) => !action.channel || action.channel === channel;
-const supportsDelivery = (action: CatalogAction) => action.group === 'send' && action.method === 'POST' &&
-  action.path.includes('{sid}/messages/') && action.fields.some(field => field.name === 'to');
+const webSendEndpoints = new Set([
+  'text', 'image', 'video', 'audio', 'document', 'sticker', 'location', 'poll',
+  'buttons', 'list', 'cta-url', 'quick-reply', 'contact', 'interactive',
+].map(operation => '/sessions/{sid}/messages/' + operation));
+const supportsDelivery = (action: CatalogAction) => action.method === 'POST' && webSendEndpoints.has(action.path);
 const argName = (field: CatalogField) => 'arg_' + field.name;
 const resourceId = (channel: ApiChannel, group: string) => channel + ':' + group;
 
@@ -192,12 +195,12 @@ export class WaxumV5 extends WaxumV4 {
         const selected = this.getNodeParameter('sessionId', index, '');
         const sessionId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
         const parts = await requestParts(this, index, action, sessionId, channel);
-        const timeout = channel === 'web' && supportsDelivery(action)
-          ? deliveryTimeout(Number(this.getNodeParameter('deliveryTimeoutSeconds', index, 0))) : 0;
+        const sendOnWeb = channel === 'web' && supportsDelivery(action);
+        const timeout = sendOnWeb ? deliveryTimeout(Number(this.getNodeParameter('deliveryTimeoutSeconds', index, 0))) : 0;
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
         if (timeout && sendField('send_at')) fail('DELIVERY_SCHEDULED_UNSUPPORTED', 'Delivery confirmation requires an immediate send.');
         if (timeout) assertResolvedText(sendField('text'), sendField('body_text'), sendField('content_text'), sendField('caption'));
-        const expectedChat = timeout ? destination(required(sendField('to'), 'Recipient')).to : '';
+        const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
@@ -238,12 +241,16 @@ export class WaxumV5 extends WaxumV4 {
         const reply = object(data);
         const buttonAccepted = (operation === 'send/buttons' || operation === 'send/quick-reply') &&
           reply.status === 'sent' && typeof reply.message_id === 'string' && reply.message_id.length > 0;
-        const deliveryStatus = timeout
+        const scheduled = sendOnWeb && Boolean(sendField('send_at')) && reply.status === 'pending' &&
+          typeof reply.schedule_id === 'string' && Boolean(reply.schedule_id.trim());
+        const confirmed = sendOnWeb && !scheduled;
+        const deliveryStatus = confirmed
           ? await confirmDelivery(path, expectedChat, reply, timeout, (method, url, _body, timeoutMs) =>
             request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}))
           : 'unconfirmed';
         results.push({json: {success: true, provider: 'waxum', operation, data,
-          ...(buttonAccepted || timeout ? {accepted: true, deliveryStatus} : {}),
+          ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus} : {}),
+          ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
           ...(timeout ? {deliveryScope: expectedChat.endsWith('@g.us') ? 'at_least_one_participant' : 'recipient'} : {}),
           waxum: {sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});

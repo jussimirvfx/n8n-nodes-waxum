@@ -25,7 +25,7 @@ export class WaxumLegacy implements INodeType {
       { displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
         deliveryTimeoutOption,
         { displayName: 'Validate Only', name: 'validationOnly', type: 'boolean', default: false, description: 'Whether to check the session and recipient without sending a message' },
-        { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Phone number that must be connected to the session' },
+        { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Sender phone number with country code. Sending is blocked if a different number is connected to the session.' },
         { displayName: 'Delay Before Sending (Ms)', name: 'delayMs', type: 'number', typeOptions: { minValue: 0, maxValue: 10000 }, default: 0 },
         { displayName: 'Link Preview', name: 'linkPreview', type: 'boolean', default: false, description: 'Whether to include a link preview in the message' },
       ] },

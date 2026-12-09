@@ -13,7 +13,7 @@ export interface SendInput {
 }
 
 type DeliveryStatus = 'unconfirmed' | 'delivered' | 'read' | 'failed';
-type DeliveryFailure = { accepted: true; messageId: string; deliveryStatus: 'unconfirmed' | 'failed' };
+type DeliveryFailure = { accepted: boolean; messageId: string; deliveryStatus: 'unconfirmed' | 'failed' };
 
 export class WaxumError extends Error {
   constructor(public readonly code: string, message: string, public readonly uncertain = false, public readonly delivery?: DeliveryFailure) {
@@ -127,27 +127,36 @@ function storedJid(value: string): string | undefined {
 export async function confirmDelivery(
   path: string, canonicalTo: string, response: Json, timeoutMs: number, request: Request, sleep = n8nSleep,
 ): Promise<Exclude<DeliveryStatus, 'failed'>> {
-  if (!timeoutMs) return 'unconfirmed';
   const id = response.message_id;
-  if (typeof id !== 'string' || !id.trim() || id.length > 255 || response.status !== 'sent') {
-    fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
+  if (typeof id !== 'string' || !id.trim() || id.length > 255) {
+    fail('SEND_UNCONFIRMED', 'Waxum did not confirm the send. Check the history before retrying.', true);
   }
+  let accepted = response.status === 'sent' && response.server_ack === true;
   const pending = (code: string, message: string, deliveryStatus: DeliveryFailure['deliveryStatus'] = 'unconfirmed') => {
-    throw new WaxumError(code, message + ' Message ID: ' + id, true, {accepted: true, messageId: id, deliveryStatus});
+    throw new WaxumError(code, message + ' Message ID: ' + id, true, {accepted, messageId: id, deliveryStatus});
   };
+  if (response.status === 'rejected') {
+    return pending('SEND_REJECTED', 'WhatsApp rejected the message.', 'failed');
+  }
+  if (response.status !== 'sent' || response.server_ack === false) {
+    return pending('SEND_UNCONFIRMED', 'The WhatsApp server did not confirm the send. Check the history before retrying.');
+  }
   const expected = storedJid(canonicalTo);
   const actual = typeof response.to === 'string' ? storedJid(response.to) : expected;
-  if (!expected || !actual) return pending('DELIVERY_CHAT_UNKNOWN', 'Waxum accepted the message, but the receipt chat could not be identified.');
+  if (!expected || !actual) return pending('DELIVERY_CHAT_UNKNOWN', 'The receipt chat could not be identified. Check the history before retrying.');
   const group = expected.endsWith('@g.us');
   if (group !== actual.endsWith('@g.us') || (group && actual !== expected) ||
       (expected.endsWith('@lid') && actual.endsWith('@lid') && actual !== expected) ||
       (expected.endsWith('@s.whatsapp.net') && actual.endsWith('@s.whatsapp.net') &&
         phoneKey(expected.split('@')[0]) !== phoneKey(actual.split('@')[0]))) {
-    return pending('DELIVERY_CHAT_MISMATCH', 'Waxum accepted the message, but the receipt chat does not match the recipient.');
+    return pending('DELIVERY_CHAT_MISMATCH', 'The receipt chat does not match the recipient. Check the history before retrying.');
   }
+  // New gateways return the server ACK directly; older gateways require a bounded receipt lookup.
+  if (accepted && !timeoutMs) return 'unconfirmed';
   const route = path + '/store/chats/' + encodeURIComponent(actual) + '/messages/' + encodeURIComponent(id);
-  const interval = 2500;
-  const deadline = performance.now() + timeoutMs;
+  const waitMs = timeoutMs || 6000;
+  const interval = timeoutMs ? 2500 : 500;
+  const deadline = performance.now() + waitMs;
   const deadlineRemaining = () => Math.max(0, Math.floor(deadline - performance.now()));
   const read = async (suffix = '') => {
     const remaining = deadlineRemaining();
@@ -155,11 +164,17 @@ export async function confirmDelivery(
     try { return await request('GET', route + suffix, undefined, Math.min(remaining, 2000)); }
     catch { return undefined; }
   };
-  const attempts = Math.ceil(timeoutMs / interval) + 1;
+  const attempts = Math.ceil(waitMs / interval) + 1;
   for (let attempt = 0; attempt < attempts && deadlineRemaining(); attempt++) {
     const message = object(await read());
     if (message.id === id && message.chat_jid === actual && message.from_me === true) {
-      if (message.status === 0) return pending('DELIVERY_FAILED', 'Waxum accepted the message, but recorded a delivery failure.', 'failed');
+      if (message.status === 0) {
+        return pending(accepted ? 'DELIVERY_FAILED' : 'SEND_REJECTED', 'Waxum recorded a failure for this message.', 'failed');
+      }
+      if ([2, 3, 4, 5].includes(message.status as number)) {
+        accepted = true;
+        if (!timeoutMs) return 'unconfirmed';
+      }
       const receipts = group ? await read('/receipts') : undefined;
       const statuses = group
         ? (Array.isArray(receipts) ? receipts.map(object)
@@ -176,11 +191,12 @@ export async function confirmDelivery(
     const pause = canCheckAgain ? Math.min(interval, remaining - 500) : remaining;
     if (pause > 0) {
       try { await sleep(pause); }
-      catch { return pending('DELIVERY_CHECK_CANCELLED', 'Waxum accepted the message, but receipt verification stopped.'); }
+      catch { return pending('DELIVERY_CHECK_CANCELLED', 'WhatsApp receipt verification stopped. Check the history before retrying.'); }
     }
     if (!canCheckAgain) break;
   }
-  return pending('DELIVERY_UNCONFIRMED', 'Waxum accepted the message, but WhatsApp delivery was not confirmed within the selected time. Check the receipt before any retry.');
+  if (!accepted) return pending('SEND_UNCONFIRMED', 'The WhatsApp server did not confirm the send. Check the history before retrying.');
+  return pending('DELIVERY_UNCONFIRMED', 'WhatsApp accepted the message, but delivery was not confirmed within the selected time. Check the receipt before any retry.');
 }
 
 /** No message POST is retried: a lost response can still mean WhatsApp accepted the send. */
@@ -222,11 +238,8 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   catch {
     fail('SEND_UNCERTAIN', 'Waxum did not confirm the send. Check the history and receipts before retrying to avoid duplicates.', true);
   }
-  if (response.status !== 'sent' || typeof response.message_id !== 'string' || !response.message_id.trim()) {
-    fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
-  }
   const deliveryStatus = await confirmDelivery(path, canonicalTo, response, timeout, request, sleep);
-  return { success: true, provider: 'waxum', accepted: true, deliveryStatus,
+  return { success: true, provider: 'waxum', accepted: true, sendStatus: 'sent', deliveryStatus,
     ...(timeout ? { deliveryScope: target.group ? 'at_least_one_participant' : 'recipient' } : {}),
     data: { key: { id: response.message_id, fromMe: true, remoteJid: target.group ? target.to : target.to + '@s.whatsapp.net' },
       message: operation === 'text' ? { conversation: input.text } : { documentMessage: { fileName: input.fileName, caption: input.caption } }, messageTimestamp: response.timestamp ?? null,

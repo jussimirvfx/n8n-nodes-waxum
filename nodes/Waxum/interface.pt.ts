@@ -1,7 +1,7 @@
 export const interfacePortuguese: Readonly<Record<string, string>> = {
   "Add Option": "Adicionar opção",
   "Delivery Confirmation Timeout (Seconds)": "Tempo para confirmar entrega (segundos)",
-  "Use 0 to complete after Waxum accepts the send. Use a positive value to wait for delivery to the recipient or at least one group participant.": "Use 0 para concluir após o aceite do Waxum. Use um número positivo para aguardar a entrega ao destinatário ou a pelo menos um participante do grupo.",
+  "Use 0 to complete after the WhatsApp server confirms the send. Use a positive value to wait for delivery to the recipient or at least one group participant.": "Use 0 para concluir após o servidor do WhatsApp confirmar o envio. Use um número positivo para aguardar a entrega ao destinatário ou a pelo menos um participante do grupo.",
   "Address": "Endereço",
   "Available": "Disponível",
   "Base64 Content": "Conteúdo Base64",
@@ -21,7 +21,8 @@ export const interfacePortuguese: Readonly<Record<string, string>> = {
   "Document URL": "Endereço do documento",
   "Download Received Media": "Baixar mídia recebida",
   "Edit Sent Message": "Editar mensagem enviada",
-  "Expected Sender Phone Number": "Telefone esperado da instância",
+  "Sender phone number with country code. Sending is blocked if a different number is connected to the session.": "Número de quem envia, com DDI. O envio é bloqueado se outro número estiver conectado à sessão.",
+  "Expected Sender Phone Number": "Número esperado do remetente",
   "File Name": "Nome do arquivo",
   "From List": "Da lista",
   "Get Contact": "Consultar contato",

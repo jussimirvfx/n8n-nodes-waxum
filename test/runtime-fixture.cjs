@@ -14,6 +14,6 @@ const server=http.createServer((req,res)=>{const chunks=[];let size=0;req.on('da
  if(path.endsWith('/contacts'))return reply(200,{contacts:[{jid:'5511987654321@s.whatsapp.net',full_name:'Test Contact'}],total:1});
  if(path.endsWith('/store/chats')||path.endsWith('/store/search'))return reply(200,[]);
  if(path.endsWith('/messages/read')||path.endsWith('/presence/set')||path.endsWith('/chatstate/send'))return reply(200,{success:true});
- if(path.includes('/messages/')){if(body.text==='SIMULATE_HTTP_FAILURE')return reply(500,{error:'MOCK SECRET DO NOT EXPOSE'});return reply(200,{message_id:'MOCK-'+calls.length,status:'sent',timestamp:123,to:body.to});}
+ if(path.includes('/messages/')){if(body.text==='SIMULATE_HTTP_FAILURE')return reply(500,{error:'MOCK SECRET DO NOT EXPOSE'});return reply(200,{message_id:'MOCK-'+calls.length,status:'sent',server_ack:true,timestamp:123,to:body.to});}
  return reply(404,{error:'Unsupported fixture endpoint'});
 });});server.listen(3469,'127.0.0.1');

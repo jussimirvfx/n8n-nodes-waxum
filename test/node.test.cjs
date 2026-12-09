@@ -26,7 +26,7 @@ function context(rows, extra = {}) {
       calls.push({ credential, request });
       const sessionId = request.url.split('/sessions/')[1].split('/')[0];
       if (request.url.endsWith('/contacts/check')) return { results: [{ is_registered: true, phone: request.body.phones[0] }] };
-      if (request.url.endsWith('/messages/text')) return { status: 'sent', message_id: 'ID-' + request.body.to };
+      if (request.url.endsWith('/messages/text')) return { status: 'sent', server_ack: true, message_id: 'ID-' + request.body.to };
       return { id: sessionId, status: 'logged_in', is_logged_in: true };
     } },
   };

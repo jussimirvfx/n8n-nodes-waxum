@@ -10,7 +10,7 @@ function fake(overrides = {}) {
     if (path.endsWith('/contacts/check')) return overrides.lookup ?? { results: [{ is_registered: true, jid: '554799999999@s.whatsapp.net' }] };
     if (path.endsWith('/messages/text') || path.endsWith('/messages/document')) {
       if (overrides.sendError) throw new Error('network timeout with sensitive upstream body');
-      return overrides.response ?? { status: 'sent', message_id: 'TEST-123', timestamp: 12345, to: '123@lid' };
+      return overrides.response ?? { status: 'sent', server_ack: true, message_id: 'TEST-123', timestamp: 12345, to: '123456789@lid' };
     }
     return overrides.session ?? { id: sessionId, status: 'logged_in', is_logged_in: true, phone_number: '12025550101' };
   };
@@ -21,7 +21,7 @@ test('envio preserva texto, telefone solicitado e formato de saída anterior', a
   assert.equal(f.calls.length, 3);
   assert.deepEqual(f.calls[2].body, { to: '554799999999', text: input.text, link_preview: false });
   assert.equal(result.data.key.remoteJid, input.to + '@s.whatsapp.net');
-  assert.equal(result.data.waxum.to, '123@lid');
+  assert.equal(result.data.waxum.to, '123456789@lid');
   assert.equal(result.accepted, true); assert.equal(result.deliveryStatus, 'unconfirmed');
 });
 test('prévia confere API mas não chama nenhum endpoint de mensagem', async () => {
@@ -30,7 +30,9 @@ test('prévia confere API mas não chama nenhum endpoint de mensagem', async () 
   assert.equal(f.calls.length, 2); assert.ok(f.calls.every(c => !c.path.includes('/messages/')));
 });
 test('grupos preservam o JID e dispensam consulta de telefone', async () => {
-  const f = fake(); await sendText({ ...input, to: '120363123456789@g.us' }, f.request);
+  const to = '120363123456789@g.us';
+  const f = fake({ response: { status: 'sent', server_ack: true, message_id: 'TEST-123', to } });
+  await sendText({ ...input, to }, f.request);
   assert.equal(f.calls.length, 2); assert.equal(f.calls[1].body.to, '120363123456789@g.us');
 });
 test('sessão desconectada bloqueia antes da consulta e do envio', async () => {
@@ -165,4 +167,35 @@ test('o modo com recibo bloqueia o modelo literal e a prévia continua sem envia
   const preview = await sendText({...receiptInput, options: {...receiptInput.options, validationOnly: true}}, f.request);
   assert.equal(preview.dryRun, true);
   assert.ok(f.calls.every(c => !c.path.includes('/messages/')));
+});
+
+test('com zero segundos, um recibo do servidor é suficiente mesmo sem entrega ao aparelho', async () => {
+  const f = receiptFixture({status: 2});
+  const reply = await sendText(input, f.request);
+  assert.equal(reply.success, true);
+  assert.equal(reply.sendStatus, 'sent');
+  assert.equal(reply.deliveryStatus, 'unconfirmed');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+});
+
+test('um ID criado localmente com recibo pendente não confirma o envio', async () => {
+  const f = receiptFixture({status: 1});
+  await assert.rejects(sendText(input, f.request, async () => {}), error => {
+    assert.equal(error.code, 'SEND_UNCONFIRMED');
+    assert.deepEqual(error.delivery, {accepted:false, messageId:'TEST-123', deliveryStatus:'unconfirmed'});
+    return true;
+  });
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+});
+
+test('Waxum com confirmação explícita dispensa leitura posterior e a negativa não é sucesso', async () => {
+  const f = fake();
+  const sent = await sendText(input, f.request);
+  assert.equal(sent.sendStatus, 'sent');
+  assert.equal(f.calls.length, 3);
+  for (const [status, code] of [['unconfirmed', 'SEND_UNCONFIRMED'], ['rejected', 'SEND_REJECTED']]) {
+    const missed = fake({response:{status,server_ack:false,message_id:'TEST-123',to:lid}});
+    await assert.rejects(sendText(input, missed.request), error => error.code===code && error.delivery.accepted===false);
+    assert.equal(missed.calls.length, 3);
+  }
 });

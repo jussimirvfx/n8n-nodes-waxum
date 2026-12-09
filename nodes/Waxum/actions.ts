@@ -215,9 +215,12 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
   }
   const result = object(response), context = {sessionId: sid, ...(canonical ? {canonicalTo: canonical} : {})};
   if (sendsMessage) {
-    if (!result.message_id || typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent')) fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
-    const deliveryStatus = await confirmDelivery(path, canonical, result, timeout, request, sleep);
+    if (!createsMessage && (typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent'))) {
+      fail('SEND_UNCONFIRMED', 'Waxum did not confirm the action. Check the history before retrying.', true);
+    }
+    const deliveryStatus = createsMessage ? await confirmDelivery(path, canonical, result, timeout, request, sleep) : 'unconfirmed';
     return {success: true, provider: 'waxum', operation: op, accepted: true, deliveryStatus,
+      ...(createsMessage ? {sendStatus: 'sent'} : {}),
       ...(timeout ? {deliveryScope: target?.group ? 'at_least_one_participant' : 'recipient'} : {}),
       data: {key: {id: result.message_id, fromMe: true, remoteJid: canonical.includes('@') ? canonical : canonical + '@s.whatsapp.net'},
         status: deliveryStatus === 'read' ? 'READ' : deliveryStatus === 'delivered' ? 'DELIVERY_ACK' : 'PENDING',
