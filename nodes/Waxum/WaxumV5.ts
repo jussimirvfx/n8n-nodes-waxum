@@ -2,12 +2,12 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertie
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
-import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackPriorityProperty, fallbackResource, fallbackSwitch, linkedFallback,
+import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackPriorityParameter, fallbackPriorityProperty, fallbackResource, fallbackSwitch, linkedFallback,
   supplyFallbackSession } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, SEND_OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, canChangeSender, confirmSend, fail, httpStatus, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
+import { apiBase, canChangeSender, confirmSend, fail, httpStatus, loggedIn, object, reportConfirmedSender, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError, type SenderSelection } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -190,7 +190,7 @@ export class WaxumV5 extends WaxumV4 {
       ...(version === 9 ? {
         outputs: fallbackOutputs(),
         subtitle: `={{ $parameter.resource === '${fallbackResource}'
-          ? '${fallbackPortName}'
+          ? '${fallbackPortName} · ' + ($parameter.${fallbackPriorityParameter} || 1)
           : $parameter.operation }}`,
       } : {}),
       properties: catalogProperties(this.description.properties, version)};
@@ -249,6 +249,7 @@ export class WaxumV5 extends WaxumV4 {
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
         let path = '';
         let sender: {sessionId?: string; fallbackFromSessionId?: string} = {};
+        let selectedSender: SenderSelection | undefined;
         if (action.path.includes('{sid}')) {
           const primaryPath = sessionPath(primaryId);
           const expectedProvider = channel === 'cloud' ? 'whatsapp_cloud' : 'whatsapp_web';
@@ -269,6 +270,7 @@ export class WaxumV5 extends WaxumV4 {
           });
           path = sessionPath(selection.sessionId);
           if (sendsMessage) {
+            selectedSender = selection;
             const {sessionId, fallbackFromSessionId} = selection;
             sender = {sessionId, ...(fallbackFromSessionId ? {fallbackFromSessionId} : {})};
           }
@@ -310,7 +312,10 @@ export class WaxumV5 extends WaxumV4 {
           await confirmSend(path, expectedChat, reply, (method, url, _body, timeoutMs) =>
             request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}));
         }
+        const sentBy = confirmed && selectedSender && typeVersion >= 9
+          ? reportConfirmedSender(selectedSender, reply.message_id) : undefined;
         results.push({json: {success: true, provider: 'waxum', operation, data,
+          ...(sentBy ? {sentBy} : {}),
           ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
           ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
           waxum: {...sender, sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},

@@ -1,4 +1,4 @@
-import type { IExecuteFunctions, INodeProperties, INodeTypeDescription, ISupplyDataFunctions, SupplyData } from 'n8n-workflow';
+import type { IDataObject, IExecuteFunctions, INodeProperties, INodeTypeDescription, ISupplyDataFunctions, SupplyData } from 'n8n-workflow';
 import { NodeConnectionTypes } from 'n8n-workflow';
 import { fail, object, sessionPath } from './transport';
 
@@ -7,8 +7,8 @@ export const primaryWaxumTypes = packages.map(name => name + '.waxum');
 const fallbackWaxumTypes = packages.map(name => name + '.waxumFallback');
 export const fallbackConnectionType = NodeConnectionTypes.AiTool;
 export const fallbackResource = 'fallback:session';
+export const fallbackPriorityParameter = 'fallbackPriority';
 export const fallbackPortName = 'Fallback Error';
-const fallbackPriorityParameter = 'fallbackPriority';
 const defaultFallbackPriority = 1;
 
 export const fallbackOutput = {type:fallbackConnectionType, displayName:'Fallback', maxConnections:1,
@@ -53,7 +53,7 @@ export const fallbackPriorityProperty: INodeProperties = {
   default: defaultFallbackPriority,
   typeOptions: {minValue: 1, numberPrecision: 0},
   noDataExpression: true,
-  description: 'Lower numbers are tried first. With the same priority, the saved connection order is used.',
+  description: 'Lower numbers are tried first. With the same priority, the leftmost reserve is tried first.',
   displayOptions: {show: {resource: [fallbackResource]}},
 };
 
@@ -69,12 +69,19 @@ export function supplyFallbackSession(context: ISupplyDataFunctions, itemIndex: 
   const value = context.getNodeParameter('sessionId', itemIndex, '');
   const sessionId = (typeof value === 'string' ? value : String(object(value).value ?? '')).trim();
   sessionPath(sessionId);
-  const priority = context.getNode().typeVersion >= 9
+  const node = context.getNode();
+  const priority = node.typeVersion >= 9
     ? reservePriority(context.getNodeParameter(fallbackPriorityParameter, itemIndex, defaultFallbackPriority))
     : defaultFallbackPriority;
+  const recordSent = (receipt: IDataObject) => {
+    const {index} = context.addInputData(fallbackConnectionType, [[{json:{sessionId}}]]);
+    context.addOutputData(fallbackConnectionType, index, [[{json:receipt}]]);
+  };
   return {response:{kind:'waxum-fallback-session',sessionId,priority,
-    credentialId:context.getNode().credentials?.waxumApi?.id,
-    expectedSenderPhone:context.getNodeParameter('expectedSenderPhone', itemIndex, '')}};
+    credentialId:node.credentials?.waxumApi?.id,
+    expectedSenderPhone:context.getNodeParameter('expectedSenderPhone', itemIndex, ''),
+    nodeName:node.name, left:node.position?.[0], recordSent}};
+
 }
 
 /** The sub-node supplies a reserve number. The main node still owns the only send request. */
@@ -96,10 +103,14 @@ export function linkedFallback(context: IExecuteFunctions, itemIndex: number) {
         return fail('FALLBACK_CREDENTIAL_MISMATCH', 'Select the same Waxum credential in the main and fallback nodes.');
       }
       sessionPath(selected.sessionId);
-      return {sessionId:selected.sessionId,expectedSenderPhone:selected.expectedSenderPhone,
-        priority:reservePriority(selected.priority)};
+      const priority = reservePriority(selected.priority);
+      const left = typeof selected.left === 'number' && Number.isFinite(selected.left)
+        ? selected.left : Number.MAX_SAFE_INTEGER;
+      const trace = typeof selected.nodeName === 'string' && typeof selected.recordSent === 'function'
+        ? {nodeName:selected.nodeName, priority, recordSent:selected.recordSent} : undefined;
+      return {sessionId:selected.sessionId, expectedSenderPhone:selected.expectedSenderPhone, priority, left, trace};
     });
-    sessions.sort((a, b) => a.priority - b.priority);
+    sessions.sort((a, b) => a.priority - b.priority || a.left - b.left);
     return {sessions};
   };
 }

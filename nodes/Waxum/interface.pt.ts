@@ -4,7 +4,7 @@ export const interfacePortuguese: Readonly<Record<string, string>> = {
   "Connect a Waxum node below this node on the canvas.": "Conecte um nó Waxum no encaixe abaixo deste nó no canvas.",
   "Add one or more Waxum reserve sessions with + on the Fallback Error connector.": "Use o + do conector Fallback Error para adicionar uma ou mais sessões reserva do Waxum.",
   "Priority": "Prioridade",
-  "Lower numbers are tried first. With the same priority, the saved connection order is used.": "O menor número é tentado primeiro. Em caso de empate, vale a ordem das conexões salvas.",
+  "Lower numbers are tried first. With the same priority, the leftmost reserve is tried first.": "O menor número é tentado primeiro. Em caso de empate, vale a ordem da esquerda para a direita no canvas.",
   "Enable Fallback Session": "Ativar instância fallback",
   "Connect a Waxum Fallback node below this node on the canvas.": "Conecte um nó Waxum Fallback no encaixe abaixo deste nó no canvas.",
   "Configure a reserve session for the connected Waxum node": "Configura uma instância reserva para o nó Waxum conectado",

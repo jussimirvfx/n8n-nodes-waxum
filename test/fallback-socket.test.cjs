@@ -51,10 +51,19 @@ function setup({primaryOnline=false, uncertain=false, parameters={}, substitute,
   const main = makeMain({enableFallback:true,...parameters},typeVersion);
   const primary = nodeTypes.getByNameAndVersion(mainType,typeVersion);
   const backup = nodeTypes.getByNameAndVersion(reserveOverride.type,reserveOverride.typeVersion);
-  const posts=[], sessionChecks=[], requestedPorts=[];
+  const posts=[], sessionChecks=[], requestedPorts=[], reserveRuns=[];
   const supplyContext = {
     getNode:()=>reserveOverride,
     getNodeParameter:(key,_i,defaultValue)=>reserveOverride.parameters[key]??defaultValue,
+    addInputData:(type,data)=>{
+      assert.equal(type,'ai_tool');
+      reserveRuns.push({input:data});
+      return {index:reserveRuns.length-1};
+    },
+    addOutputData:(type,index,data)=>{
+      assert.equal(type,'ai_tool');
+      reserveRuns[index].output=data;
+    },
   };
   const context = {
     getNode:()=>main,getExecutionId:()=> 'test',getWorkflow:()=>({id:'01'}),
@@ -77,14 +86,14 @@ function setup({primaryOnline=false, uncertain=false, parameters={}, substitute,
         sessionChecks.push(id);
         if (sessionHttpErrors[id]) throw Object.assign(new Error('Session lookup failed'),{httpCode:String(sessionHttpErrors[id])});
         const online=id===mainId ? primaryOnline : onlineReserves.includes(id);
-        return {id,status:online?'logged_in':'disconnected',is_logged_in:online,provider:'whatsapp_web'};
+        return {id,name:id==='leads-2' ? 'VFX Notificação de Leads 2' : id,status:online?'logged_in':'disconnected',is_logged_in:online,provider:'whatsapp_web'};
       }
       posts.push({path,body:options.body});
       if (sendHttpError) throw Object.assign(new Error('Send request failed'),{httpCode:String(sendHttpError)});
       return {status:uncertain?'unconfirmed':'sent',message_id:'mock',server_ack:!uncertain,to:options.body.to};
     }},
   };
-  return {run:()=>primary.execute.call(context),posts,sessionChecks,requestedPorts};
+  return {run:()=>primary.execute.call(context),posts,sessionChecks,requestedPorts,reserveRuns};
 }
 
 test('a instância conectada abaixo assume somente após a principal desconectada', async () => {
@@ -318,4 +327,39 @@ test('erros de acesso e falhas internas na consulta não acionam a reserva', asy
     assert.deepEqual(f.requestedPorts,[]);
     assert.equal(f.posts.length,0);
   }
+});
+
+
+test('reservas empatadas usam primeiro o nó da esquerda e mostram o remetente no resultado', async () => {
+  const completed=[];
+  const reserves=[
+    {...reserveData('leads-3'), priority:1, left:1072, nodeName:'Waxum1',
+      recordSent:()=>assert.fail('a reserva da direita não deveria registrar envio')},
+    {...reserveData('leads-2'), priority:1, left:592, nodeName:'Waxum',
+      recordSent:receipt=>completed.push(receipt)},
+  ];
+  const f=setup({typeVersion:9,substitute:reserves,onlineReserves:['leads-2','leads-3']});
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.sessionChecks,[mainId,'leads-2']);
+  assert.equal(f.posts.length,1);
+  assert.deepEqual(sent.json.sentBy,{
+    sessionId:'leads-2',sessionName:'VFX Notificação de Leads 2',
+    fallbackUsed:true,fallbackNode:'Waxum',priority:1,
+  });
+  assert.deepEqual(completed,[{success:true,sendStatus:'sent',deliveryStatus:'unconfirmed',
+    messageId:'mock',sentBy:sent.json.sentBy}]);
+});
+
+test('a reserva efetiva recebe a saída somente após a confirmação do WhatsApp', async () => {
+  const f=setup({typeVersion:9,reserveOverride:originalWaxumReserve});
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.reserveRuns,[{
+    input:[[{json:{sessionId:reserveId}}]],
+    output:[[{json:{success:true,sendStatus:'sent',deliveryStatus:'unconfirmed',messageId:'mock',sentBy:sent.json.sentBy}}]],
+  }]);
+
+  const uncertain=setup({typeVersion:9,uncertain:true,reserveOverride:originalWaxumReserve});
+  await assert.rejects(uncertain.run());
+  assert.deepEqual(uncertain.reserveRuns,[]);
+  assert.equal(uncertain.posts.length,1);
 });
