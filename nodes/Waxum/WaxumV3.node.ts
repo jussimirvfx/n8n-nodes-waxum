@@ -3,6 +3,7 @@ import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { apiBase, object, fail, WaxumError, type Json, type Request } from './transport';
 import { MAX_BINARY_BYTES, MEDIA_OPERATIONS, decodedMedia, mediaFileInfo, mediaMetadata, required, runAction, type ActionInput } from './actions';
 import { properties } from './properties';
+import { searchFallbackSessions, searchSessions } from './sessionOptions';
 
 const FIELD_DEFAULTS: Json = {ptt: false, selectableCount: 1, limit: 50, offset: 0};
 const FIELD_NAMES = ['media', 'fileName', 'caption', 'ptt', 'contactName', 'contactPhone', 'latitude', 'longitude', 'locationName', 'address', 'pollName', 'pollOptions', 'selectableCount', 'buttons', 'messageId', 'emoji', 'messageIds', 'chatState', 'presenceState', 'limit', 'offset', 'query', 'chatJid', 'mediaMetadata'];
@@ -26,6 +27,8 @@ async function binaryInput(context: IExecuteFunctions, index: number): Promise<{
 }
 
 export class WaxumV3 implements INodeType {
+  methods = {listSearch: {searchSessions, searchFallbackSessions}};
+
   description: INodeTypeDescription = {
     displayName: 'Waxum', name: 'waxum', icon: 'file:waxum.svg', group: ['output'], version: 3,
     subtitle: '={{$parameter["operation"]}}',
@@ -54,7 +57,7 @@ export class WaxumV3 implements INodeType {
         const session = parameter('sessionId');
         const sessionId = usesSessionLocator && typeof session !== 'string' ? object(session).value ?? '' : session;
         const input: ActionInput = {operation, sessionId: String(sessionId), to: String(parameter('to')),
-          text: String(parameter('text')), fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
+          text: String(parameter('text')), fallbackSessions: parameter('fallbackSessions', {}), fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
         if (MEDIA_OPERATIONS.includes(operation)) {
           const source = String(parameter('mediaSource', 'url'));
           if (source === 'binary') {

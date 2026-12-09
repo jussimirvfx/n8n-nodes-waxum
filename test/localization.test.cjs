@@ -20,8 +20,8 @@ test('switching languages keeps values and expressions from an older workflow', 
     text: '={{ $json.message }}',
     options: {validationOnly: true, delayMs: 200},
   };
-  const english = ['Language / Idioma', 'Category', 'Operation', 'Session', 'Recipient', 'Message', 'Options'];
-  const portuguese = ['Language / Idioma', 'Categoria', 'Operação', 'Instância', 'Destinatário', 'Mensagem', 'Opções'];
+  const english = ['Language / Idioma', 'Category', 'Operation', 'Session', 'Recipient', 'Message', 'Fallback Sessions', 'Options'];
+  const portuguese = ['Language / Idioma', 'Categoria', 'Operação', 'Instância', 'Destinatário', 'Mensagem', 'Instâncias fallback', 'Opções'];
 
   for (const [interfaceLanguage, labels] of [[undefined, english], ['pt-BR', portuguese], ['en', english]]) {
     const parameters = {...saved, interfaceLanguage};
@@ -33,7 +33,7 @@ test('switching languages keeps values and expressions from an older workflow', 
     const options = fields.find(field => field.name === 'options');
     assert.equal(options.displayOptions.show?.interfaceLanguage, undefined);
     assert.equal(options.displayOptions.hide?.interfaceLanguage, undefined);
-    assert.deepEqual(resolved, {...saved, interfaceLanguage: interfaceLanguage ?? 'en'});
+    assert.deepEqual(resolved, {...saved, interfaceLanguage: interfaceLanguage ?? 'en', fallbackSessions: {}});
   }
 });
 

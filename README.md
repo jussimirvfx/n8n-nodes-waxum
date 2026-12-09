@@ -49,6 +49,10 @@ To branch a workflow after a tap, register a Waxum webhook pointing to an n8n **
 
 An immediate WhatsApp Web send succeeds as soon as the WhatsApp server acknowledges the message, even when the recipient is offline. Older Waxum gateways are checked for the same acknowledgement for up to six seconds. On an unconfirmed send, the node retains its message ID if available and never repeats the send. Delivery and read receipts can still be queried separately.
 
+### Fallback sessions
+
+For immediate sends, select **Add Fallback Session** and choose a reserve from the same Waxum credential. If the primary session is disconnected before sending, the node checks reserves in order and uses the same message, media, and recipient. The response identifies the selected sender in `waxum.sessionId` and the primary in `waxum.fallbackFromSessionId` when a reserve is used. Uncertain sends, scheduled sends, and sender-specific message or media references are excluded.
+
 ## API documentation
 
 - [Waxum API reference](https://waxum.imtaqin.id/docs/category/api-reference/) for endpoints and payloads.

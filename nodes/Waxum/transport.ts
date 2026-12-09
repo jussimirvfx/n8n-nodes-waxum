@@ -9,6 +9,7 @@ export interface SendInput {
   media?: string;
   fileName?: string;
   caption?: string;
+  fallbackSessions?: unknown;
   options?: { validationOnly?: boolean; expectedSenderPhone?: string; delayMs?: number; linkPreview?: boolean };
 }
 
@@ -32,22 +33,65 @@ export function sessionPath(sessionId: string): string {
   return '/sessions/' + encodeURIComponent(sessionId);
 }
 
-export async function checkSession(sessionId: string, expectedPhone: string | undefined, request: Request, requireConnected = true): Promise<Json> {
+export function canChangeSender(to: string, replyTo: unknown, sendAt?: unknown): boolean {
+  return !to.endsWith('@lid') && !replyTo && !sendAt;
+}
+
+/** Resolves an available sender before any send request. */
+export async function selectSender(
+  primaryId: string, expectedPhone: string | undefined, fallback: unknown,
+  check: (id: string, expectedPhone: string | undefined, hasFallback: boolean) => Promise<Json>,
+) {
+  const sessions = object(fallback).sessions;
+  const reserved = new Set([primaryId]);
+  const candidates = [{id: primaryId, expectedPhone}];
+  if (Array.isArray(sessions)) {
+    for (const raw of sessions) {
+      const {sessionId, expectedSenderPhone} = object(raw);
+      const id = String(typeof sessionId === 'string' ? sessionId : object(sessionId).value ?? '').trim();
+      sessionPath(id);
+      if (reserved.has(id)) fail('DUPLICATE_FALLBACK_SESSION', 'Choose different primary and fallback sessions.');
+      reserved.add(id);
+      candidates.push({id, expectedPhone: typeof expectedSenderPhone === 'string' ? expectedSenderPhone.trim() : undefined});
+    }
+  }
+  for (const {id, expectedPhone: phone} of candidates) {
+    try {
+      const session = await check(id, phone, candidates.length > 1);
+      return {session, sessionId: id, ...(id === primaryId ? {} : {fallbackFromSessionId: primaryId})};
+    } catch (error) {
+      // Only a session preflight can switch senders. No POST has happened.
+      if (candidates.length === 1 || !(error instanceof WaxumError) || error.code !== 'SESSION_DISCONNECTED' || error.uncertain) throw error;
+    }
+  }
+  return fail('FALLBACK_UNAVAILABLE', 'The primary and fallback sessions are disconnected. No message was sent.');
+}
+
+export function loggedIn(session: Json): boolean {
+  return session.status === 'logged_in' && session.is_logged_in === true;
+}
+
+export function verifySenderPhone(session: Json, expectedPhone?: string): void {
+  if (expectedPhone) {
+    const expected = recipient(expectedPhone);
+    if (expected.group || phoneKey(String(session.phone_number ?? '')) !== phoneKey(expected.to)) {
+      fail('SENDER_MISMATCH', 'The connected phone number does not match the expected sender. No message was sent.');
+    }
+  }
+}
+
+export async function checkSession(sessionId: string, expectedPhone: string | undefined, request: Request, requireConnected = true, expectedProvider?: string): Promise<Json> {
   let session: Json;
   try { session = object(await request('GET', sessionPath(sessionId))); }
   catch (error) {
     if (error instanceof WaxumError) return fail(error.code, error.message, error.uncertain);
     return fail('SESSION_CHECK_FAILED', 'The session check failed. No message was sent.');
   }
-  if (session.id !== sessionId || (requireConnected && (session.status !== 'logged_in' || session.is_logged_in !== true))) {
+  if (expectedProvider && session.provider !== expectedProvider) fail('CHANNEL_MISMATCH', 'The selected session belongs to another channel.');
+  if (session.id !== sessionId || (requireConnected && !loggedIn(session))) {
     fail('SESSION_DISCONNECTED', 'The session is disconnected. Connect WhatsApp before sending.');
   }
-  if (expectedPhone && (requireConnected || session.is_logged_in === true)) {
-    const expected = recipient(expectedPhone);
-    if (expected.group || phoneKey(String(session.phone_number ?? '')) !== phoneKey(expected.to)) {
-      fail('SENDER_MISMATCH', 'The connected phone number does not match the expected sender. No message was sent.');
-    }
-  }
+  if (requireConnected || session.is_logged_in === true) verifySenderPhone(session, expectedPhone);
   return session;
 }
 
@@ -170,8 +214,7 @@ export async function confirmSend(
 
 /** No message POST is retried: a lost response can still mean WhatsApp accepted the send. */
 export async function sendText(input: SendInput, request: Request, sleep = n8nSleep): Promise<Json> {
-  const sessionId = input.sessionId.trim();
-  const path = sessionPath(sessionId);
+  const primaryId = input.sessionId.trim();
   const target = recipient(input.to);
   const operation = input.operation ?? 'text';
   if (!['text', 'document', 'check'].includes(operation)) fail('INVALID_OPERATION', 'Select a valid Waxum operation.');
@@ -185,7 +228,11 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   const options = input.options ?? {};
   const delayMs = options.delayMs ?? 0;
   if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 10000) fail('INVALID_DELAY', 'Enter a delay from 0 to 10,000 ms.');
-  await checkSession(sessionId, options.expectedSenderPhone, request);
+  const viableFallback = operation !== 'check' && !options.validationOnly && canChangeSender(target.to, undefined)
+    ? input.fallbackSessions : undefined;
+  const {session: _session, sessionId, ...sender} = await selectSender(primaryId, options.expectedSenderPhone, viableFallback,
+    (id, phone, hasFallback) => checkSession(id, phone, request, true, hasFallback ? 'whatsapp_web' : undefined));
+  const path = sessionPath(sessionId);
   const { canonicalTo, exists } = await resolveTarget(target, path, request, operation === 'check');
   if (operation === 'check') {
     return { success: true, provider: 'waxum', data: [{ exists, jid: canonicalTo + '@s.whatsapp.net', number: target.to }] };
@@ -209,5 +256,5 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   return { success: true, provider: 'waxum', accepted: true, sendStatus: 'sent', deliveryStatus: 'unconfirmed',
     data: { key: { id: response.message_id, fromMe: true, remoteJid: target.group ? target.to : target.to + '@s.whatsapp.net' },
       message: operation === 'text' ? { conversation: input.text } : { documentMessage: { fileName: input.fileName, caption: input.caption } }, messageTimestamp: response.timestamp ?? null,
-      status: 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo } };
+      status: 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo, ...sender } };
 }
