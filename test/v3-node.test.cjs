@@ -3,9 +3,9 @@ Module._load=function(id,...args){if(id==='n8n-workflow')return{NodeConnectionTy
 const{WaxumV3}=require('../dist/nodes/Waxum/WaxumV3.node');const{Waxum}=require('../dist/nodes/Waxum/Waxum.node');Module._load=load;
 function context(rows,overrides={}){const calls=[],credentials=[];return{calls,credentials,getInputData:()=>rows.map(json=>({json})),getCredentials:async name=>{credentials.push(name);return {baseUrl:'https://waxum.example',apiToken:'PRIVATE-WAXUM'};},getNode:()=>({id:'NODE',name:'Waxum',typeVersion:3,...overrides.node}),getWorkflow:()=>({id:'WF'}),getExecutionId:()=>'EXEC',continueOnFail:()=>overrides.continueOnFail===true,getNodeParameter:(key,i,fallback)=>rows[i][key]??fallback,helpers:{assertBinaryData:(i)=>rows[i].operation==='image'?{fileName:'foto.png',mimeType:'image/png'}:{fileName:'audio.ogg',mimeType:'audio/ogg'},getBinaryDataBuffer:async()=>Buffer.from('OggS test-audio'),prepareBinaryData:async(buffer,name,mime)=>({data:buffer.toString('base64'),fileName:name,mimeType:mime}),httpRequestWithAuthentication:async function(credential,req){calls.push({credential,req});if(overrides.http)return overrides.http(credential,req);if(req.url.endsWith('/contacts/check'))return{results:[{is_registered:true,phone:req.body.phones[0]}]};if(req.url.endsWith('/media/download')){const b=Buffer.from('OggS test-audio');return{data:b.toString('base64'),size:b.length};}if(req.url.includes('/messages/'))return{message_id:'TEST',status:'sent',server_ack:true};return{id:'teste',status:'logged_in',is_logged_in:true};}}};}
 const base={operation:'image',sessionId:'teste',to:'5511987654321',media:'https://files.example/image.png'};
-test('v1 a v5 preservam o contrato e novos nós usam versão 6', () => {
+test('v1 a v5 preservam o contrato e novos nós usam versão 7', () => {
   const node = new Waxum();
-  assert.equal(node.description.defaultVersion, 6);
+  assert.equal(node.description.defaultVersion, 7);
   assert.equal(node.getNodeType(1).constructor.name, 'WaxumLegacy');
   assert.equal(node.getNodeType(2).constructor.name, 'WaxumLegacy');
   assert.equal(node.getNodeType(3).description.credentials[0].name, 'waxumApi');

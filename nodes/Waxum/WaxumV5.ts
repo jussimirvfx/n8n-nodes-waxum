@@ -21,6 +21,10 @@ const webSendEndpoints = new Set([
   'buttons', 'list', 'cta-url', 'quick-reply', 'contact', 'interactive',
 ].map(operation => '/sessions/{sid}/messages/' + operation));
 const supportsDelivery = (action: CatalogAction) => action.method === 'POST' && webSendEndpoints.has(action.path);
+export function isCatalogSend(operation: string): boolean {
+  const action = byId.get(operation);
+  return Boolean(action && supportsDelivery(action));
+}
 const argName = (field: CatalogField) => 'arg_' + field.name;
 const resourceId = (channel: ApiChannel, group: string) => channel + ':' + group;
 
@@ -44,9 +48,9 @@ function operationFields(action: CatalogAction): INodeProperties[] {
   });
 }
 
-function catalogProperties(legacy: INodeProperties[], version: 5 | 6): INodeProperties[] {
+function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7): INodeProperties[] {
   const resources: INodePropertyOptions[] = [];
-  const nativeResources = version === 6;
+  const nativeResources = version >= 6;
   const properties: INodeProperties[] = [nativeResources
     ? {displayName: 'Category', name: 'resource', type: 'options',
         default: 'web:info', noDataExpression: true, options: resources}
@@ -96,13 +100,13 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6): INodeProp
       });
       continue;
     }
-    if (property.name !== 'operation') {
+    if (property.name !== 'operation' && (version < 7 || property.name !== 'fallbackSessions')) {
       properties.push({...property, displayOptions: {...property.displayOptions,
         show: {...property.displayOptions?.show, ...legacyVisibility}}});
     }
   }
   properties.push(...actions.flatMap(operationFields));
-  properties.push(fallbackSessionsProperty({show: {operation: actions.filter(supportsDelivery).map(action => action.id),
+  if (version < 7) properties.push(fallbackSessionsProperty({show: {operation: actions.filter(supportsDelivery).map(action => action.id),
     ...(nativeResources ? {resource: ['web:send', 'cloud:send']} : {category: ['send']})}}));
   properties.push({displayName: 'Confirm Sensitive Operation', name: 'confirmAction', type: 'boolean',
     default: false, noDataExpression: true,
@@ -164,7 +168,7 @@ async function requestParts(context: IExecuteFunctions, index: number, action: C
 }
 
 export class WaxumV5 extends WaxumV4 {
-  constructor(version: 5 | 6 = 5) {
+  constructor(version: 5 | 6 | 7 = 5) {
     super();
     this.description = {...this.description, version, properties: catalogProperties(this.description.properties, version)};
   }
@@ -172,7 +176,8 @@ export class WaxumV5 extends WaxumV4 {
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     if (!this.getInputData().length) return [[]];
     const operation = String(this.getNodeParameter('operation', 0));
-    const [channel, category] = this.getNode().typeVersion === 6
+    const typeVersion = this.getNode().typeVersion;
+    const [channel, category] = typeVersion >= 6
       ? String(this.getNodeParameter('resource', 0)).split(':')
       : [this.getNodeParameter('apiChannel', 0, 'web'), this.getNodeParameter('category', 0)];
     if (channel === 'web' && category === validatedCategory && validatedOptions.some(option => option.value === operation)) {
@@ -195,12 +200,13 @@ export class WaxumV5 extends WaxumV4 {
         const parts = await requestParts(this, index, action, primaryId, channel);
         const sendsMessage = supportsDelivery(action);
         const sendOnWeb = channel === 'web' && sendsMessage;
+        const visualFallback = typeVersion >= 7 && sendsMessage && this.getNode().onError === 'continueErrorOutput';
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
         const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const target = String(sendField('to') ?? '').trim();
         const attachedMediaId = channel === 'cloud' && ['image', 'video', 'audio', 'document', 'sticker']
           .some(key => object(sendField(key)).id);
-        const fallback = sendsMessage && canChangeSender(target, sendField('reply_to'), sendField('send_at')) && !attachedMediaId
+        const fallback = typeVersion < 7 && sendsMessage && canChangeSender(target, sendField('reply_to'), sendField('send_at')) && !attachedMediaId
           ? this.getNodeParameter('fallbackSessions', index, {}) : undefined;
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
@@ -221,7 +227,7 @@ export class WaxumV5 extends WaxumV4 {
               return session;
             };
             const session = await read();
-            if (hasFallback && !loggedIn(session)) fail('SESSION_DISCONNECTED', 'The session is disconnected. Connect WhatsApp before sending.');
+            if ((hasFallback || visualFallback) && !loggedIn(session)) fail('SESSION_DISCONNECTED', 'The session is disconnected. Connect WhatsApp before sending.');
             verifySenderPhone(session, phone);
             return session;
           });

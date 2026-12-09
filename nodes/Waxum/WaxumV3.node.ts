@@ -57,7 +57,7 @@ export class WaxumV3 implements INodeType {
         const session = parameter('sessionId');
         const sessionId = usesSessionLocator && typeof session !== 'string' ? object(session).value ?? '' : session;
         const input: ActionInput = {operation, sessionId: String(sessionId), to: String(parameter('to')),
-          text: String(parameter('text')), fallbackSessions: parameter('fallbackSessions', {}), fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
+          text: String(parameter('text')), fallbackSessions: this.getNode().typeVersion < 7 ? parameter('fallbackSessions', {}) : undefined, fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
         if (MEDIA_OPERATIONS.includes(operation)) {
           const source = String(parameter('mediaSource', 'url'));
           if (source === 'binary') {
