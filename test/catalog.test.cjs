@@ -177,13 +177,11 @@ test('botões Web enviam ao número cadastrado após a resolução do nono dígi
   assert.equal(execution.calls[2].body.to, '554799990000');
 });
 
-test('a confirmação aparece no envio Web e usa o mesmo ID do único POST', async () => {
+test('o envio Web usa o primeiro tique e o mesmo ID do único POST', async () => {
   const native = new WaxumV5(6);
-  const option = native.description.properties.find(property => property.name === 'deliveryTimeoutSeconds');
-  assert.deepEqual(option.displayOptions.show.resource, ['web:send']);
-  assert.ok(option.displayOptions.show.operation.includes('send/text'));
+  assert.equal(native.description.properties.some(property => property.name === 'deliveryTimeoutSeconds'), false);
   const params = {resource:'web:send', operation:'send/text', sessionId:'session-demo',
-    arg_to:'551188880000', arg_text:'Mensagem', deliveryTimeoutSeconds:5};
+    arg_to:'551188880000', arg_text:'Mensagem'};
   const lid = '123456789012345@lid';
   const execution = context(params,'whatsapp_web',6,{status:'sent',message_id:'mock-id',to:lid});
   const request = execution.helpers.httpRequestWithAuthentication;
@@ -192,12 +190,13 @@ test('a confirmação aparece no envio Web e usa o mesmo ID do único POST', asy
       assert.equal(type,'waxumApi');
       execution.calls.push(call);
       assert.match(call.url,/123456789012345%40lid\/messages\/mock-id$/);
-      return {id:'mock-id',chat_jid:lid,from_me:true,status:3};
+      return {id:'mock-id',chat_jid:lid,from_me:true,status:2};
     }
     return request(type,call);
   };
   const [[output]] = await native.execute.call(execution);
-  assert.equal(output.json.deliveryStatus,'delivered');
+  assert.equal(output.json.sendStatus,'sent');
+  assert.equal(output.json.deliveryStatus,'unconfirmed');
   assert.equal(output.json.accepted,true);
   assert.equal(execution.calls.filter(c=>c.method==='POST').length,1);
 });

@@ -47,7 +47,7 @@ To branch a workflow after a tap, register a Waxum webhook pointing to an n8n **
 - **Send a text message.** Select **Send Text** under **WhatsApp Web → Validated Actions**. Set the session, recipient with country code, and message. Enable **Validate Only** to check the session and recipient before sending.
 - **Process a received voice message.** If the workflow starts with a webhook, filter for incoming messages with audio before passing the media metadata to **Download Received Media**. A recording indicator is a presence event and carries no audio. The node returns the audio in the `data` binary field by default. Connect a separate transcription node that reads that field if your workflow needs a transcript.
 
-For immediate WhatsApp Web sends, set **Delivery Confirmation Timeout (Seconds)** to wait for a receipt in the Waxum node. With the default of 0, the node succeeds after the WhatsApp server acknowledges the send, even when the recipient is offline. If send confirmation is missing, the node reports an error and preserves the message ID when available. A positive timeout of up to 60 seconds requires a delivery or read receipt and applies to at least one participant for group messages. On timeout, the error retains the accepted message ID so you can check its receipt before retrying.
+An immediate WhatsApp Web send succeeds as soon as the WhatsApp server acknowledges the message, even when the recipient is offline. Older Waxum gateways are checked for the same acknowledgement for up to six seconds. On an unconfirmed send, the node retains its message ID if available and never repeats the send. Delivery and read receipts can still be queried separately.
 
 ## API documentation
 

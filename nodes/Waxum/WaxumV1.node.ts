@@ -1,6 +1,5 @@
 import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeType, INodeTypeDescription } from 'n8n-workflow';
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
-import { deliveryTimeoutOption } from './properties';
 import { apiBase, sendText, WaxumError, type SendInput } from './transport';
 
 export class WaxumLegacy implements INodeType {
@@ -23,7 +22,6 @@ export class WaxumLegacy implements INodeType {
       { displayName: 'File Name', name: 'fileName', type: 'string', default: '', displayOptions: { show: { operation: ['document'] } } },
       { displayName: 'Caption', name: 'caption', type: 'string', typeOptions: { rows: 4 }, default: '', displayOptions: { show: { operation: ['document'] } } },
       { displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
-        deliveryTimeoutOption,
         { displayName: 'Validate Only', name: 'validationOnly', type: 'boolean', default: false, description: 'Whether to check the session and recipient without sending a message' },
         { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Sender phone number with country code. Sending is blocked if a different number is connected to the session.' },
         { displayName: 'Delay Before Sending (Ms)', name: 'delayMs', type: 'number', typeOptions: { minValue: 0, maxValue: 10000 }, default: 0 },

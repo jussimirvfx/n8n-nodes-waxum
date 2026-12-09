@@ -1,7 +1,5 @@
 export const interfacePortuguese: Readonly<Record<string, string>> = {
   "Add Option": "Adicionar opção",
-  "Delivery Confirmation Timeout (Seconds)": "Tempo para confirmar entrega (segundos)",
-  "Use 0 to complete after the WhatsApp server confirms the send. Use a positive value to wait for delivery to the recipient or at least one group participant.": "Use 0 para concluir após o servidor do WhatsApp confirmar o envio. Use um número positivo para aguardar a entrega ao destinatário ou a pelo menos um participante do grupo.",
   "Address": "Endereço",
   "Available": "Disponível",
   "Base64 Content": "Conteúdo Base64",

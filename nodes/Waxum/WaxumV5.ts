@@ -4,8 +4,7 @@ import { WaxumV4 } from './WaxumV4';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, assertResolvedText, confirmDelivery, deliveryTimeout, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
-import { deliveryTimeoutOption } from './properties';
+import { apiBase, confirmSend, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -102,10 +101,6 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6): INodeProp
     }
   }
   properties.push(...actions.flatMap(operationFields));
-  properties.push({...deliveryTimeoutOption, displayOptions: {show: {
-    ...(nativeResources ? {resource: ['web:send']} : {apiChannel: ['web'], category: ['send']}),
-    operation: actions.filter(action => supportsDelivery(action) && isAvailable(action, 'web')).map(action => action.id),
-  }}});
   properties.push({displayName: 'Confirm Sensitive Operation', name: 'confirmAction', type: 'boolean',
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
@@ -196,10 +191,7 @@ export class WaxumV5 extends WaxumV4 {
         const sessionId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
         const parts = await requestParts(this, index, action, sessionId, channel);
         const sendOnWeb = channel === 'web' && supportsDelivery(action);
-        const timeout = sendOnWeb ? deliveryTimeout(Number(this.getNodeParameter('deliveryTimeoutSeconds', index, 0))) : 0;
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
-        if (timeout && sendField('send_at')) fail('DELIVERY_SCHEDULED_UNSUPPORTED', 'Delivery confirmation requires an immediate send.');
-        if (timeout) assertResolvedText(sendField('text'), sendField('body_text'), sendField('content_text'), sendField('caption'));
         const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
@@ -244,14 +236,13 @@ export class WaxumV5 extends WaxumV4 {
         const scheduled = sendOnWeb && Boolean(sendField('send_at')) && reply.status === 'pending' &&
           typeof reply.schedule_id === 'string' && Boolean(reply.schedule_id.trim());
         const confirmed = sendOnWeb && !scheduled;
-        const deliveryStatus = confirmed
-          ? await confirmDelivery(path, expectedChat, reply, timeout, (method, url, _body, timeoutMs) =>
-            request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}))
-          : 'unconfirmed';
+        if (confirmed) {
+          await confirmSend(path, expectedChat, reply, (method, url, _body, timeoutMs) =>
+            request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}));
+        }
         results.push({json: {success: true, provider: 'waxum', operation, data,
-          ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus} : {}),
+          ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
           ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
-          ...(timeout ? {deliveryScope: expectedChat.endsWith('@g.us') ? 'at_least_one_participant' : 'recipient'} : {}),
           waxum: {sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
