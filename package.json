@@ -42,7 +42,8 @@
       "dist/credentials/WaxumApi.credentials.js"
     ],
     "nodes": [
-      "dist/nodes/Waxum/Waxum.node.js"
+      "dist/nodes/Waxum/Waxum.node.js",
+      "dist/nodes/Waxum/WaxumFallback.node.js"
     ]
   },
   "repository": {
