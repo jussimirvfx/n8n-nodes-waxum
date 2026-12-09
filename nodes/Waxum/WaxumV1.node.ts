@@ -2,7 +2,11 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeType, INo
 import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { apiBase, sendText, WaxumError, type SendInput } from './transport';
 
+import { fallbackSessionsProperty, searchFallbackSessions } from './sessionOptions';
+
 export class WaxumLegacy implements INodeType {
+  methods = {listSearch: {searchFallbackSessions}};
+
   description: INodeTypeDescription = {
     displayName: 'Waxum', name: 'waxum', icon: 'file:waxum.svg', group: ['output'], version: [1, 2], defaultVersion: 2,
     subtitle: '={{$parameter["operation"]}}',
@@ -21,6 +25,7 @@ export class WaxumLegacy implements INodeType {
       { displayName: 'Document URL', name: 'media', type: 'string', default: '', required: true, displayOptions: { show: { operation: ['document'] } } },
       { displayName: 'File Name', name: 'fileName', type: 'string', default: '', displayOptions: { show: { operation: ['document'] } } },
       { displayName: 'Caption', name: 'caption', type: 'string', typeOptions: { rows: 4 }, default: '', displayOptions: { show: { operation: ['document'] } } },
+      fallbackSessionsProperty({hide: {operation: ['check']}}),
       { displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
         { displayName: 'Validate Only', name: 'validationOnly', type: 'boolean', default: false, description: 'Whether to check the session and recipient without sending a message' },
         { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Sender phone number with country code. Sending is blocked if a different number is connected to the session.' },
@@ -49,6 +54,7 @@ export class WaxumLegacy implements INodeType {
           media: String(this.getNodeParameter('media', i, '') ?? ''),
           fileName: String(this.getNodeParameter('fileName', i, '') ?? ''),
           caption: String(this.getNodeParameter('caption', i, '') ?? ''),
+          fallbackSessions: this.getNodeParameter('fallbackSessions', i, {}),
           options: this.getNodeParameter('options', i, {}) as SendInput['options'],
         };
         const output = await sendText(input, async (method, path, body, timeoutMs) => this.helpers.httpRequestWithAuthentication.call(this, 'waxumApi', {

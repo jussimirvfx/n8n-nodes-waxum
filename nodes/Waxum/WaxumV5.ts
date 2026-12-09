@@ -1,10 +1,11 @@
 import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodePropertyOptions } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
+import { fallbackSessionsProperty } from './sessionOptions';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, confirmSend, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
+import { apiBase, canChangeSender, confirmSend, fail, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -101,6 +102,8 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6): INodeProp
     }
   }
   properties.push(...actions.flatMap(operationFields));
+  properties.push(fallbackSessionsProperty({show: {operation: actions.filter(supportsDelivery).map(action => action.id),
+    ...(nativeResources ? {resource: ['web:send', 'cloud:send']} : {category: ['send']})}}));
   properties.push({displayName: 'Confirm Sensitive Operation', name: 'confirmAction', type: 'boolean',
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
@@ -188,23 +191,46 @@ export class WaxumV5 extends WaxumV4 {
           fail('CONFIRM_ACTION', 'Enable Confirm Sensitive Operation to run this operation.');
         }
         const selected = this.getNodeParameter('sessionId', index, '');
-        const sessionId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
-        const parts = await requestParts(this, index, action, sessionId, channel);
-        const sendOnWeb = channel === 'web' && supportsDelivery(action);
+        const primaryId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
+        const parts = await requestParts(this, index, action, primaryId, channel);
+        const sendsMessage = supportsDelivery(action);
+        const sendOnWeb = channel === 'web' && sendsMessage;
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
         const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
+        const target = String(sendField('to') ?? '').trim();
+        const attachedMediaId = channel === 'cloud' && ['image', 'video', 'audio', 'document', 'sticker']
+          .some(key => object(sendField(key)).id);
+        const fallback = sendsMessage && canChangeSender(target, sendField('reply_to'), sendField('send_at')) && !attachedMediaId
+          ? this.getNodeParameter('fallbackSessions', index, {}) : undefined;
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
-        const path = action.path.includes('{sid}') ? sessionPath(sessionId) : '';
-        if (path) {
-          const session = object(await request('waxumApi', {
-            method: 'GET', url: base + path, json: true, timeout: 10000, disableFollowRedirect: true,
-          }));
+        let path = '';
+        let sender: {sessionId?: string; fallbackFromSessionId?: string} = {};
+        if (action.path.includes('{sid}')) {
+          const primaryPath = sessionPath(primaryId);
           const expectedProvider = channel === 'cloud' ? 'whatsapp_cloud' : 'whatsapp_web';
-          if (session.id !== sessionId || session.provider !== expectedProvider) {
-            fail('CHANNEL_MISMATCH', 'The selected session belongs to another channel.');
+          const selection = await selectSender(primaryId, undefined, fallback, async (id, phone, hasFallback) => {
+            const read = async () => {
+              const session = object(await request('waxumApi', {
+                method: 'GET', url: base + sessionPath(id), json: true, timeout: 10000, disableFollowRedirect: true,
+              }));
+              if (session.id !== id || session.provider !== expectedProvider) {
+                fail('CHANNEL_MISMATCH', 'The selected session belongs to another channel.');
+              }
+              return session;
+            };
+            const session = await read();
+            if (hasFallback && !loggedIn(session)) fail('SESSION_DISCONNECTED', 'The session is disconnected. Connect WhatsApp before sending.');
+            verifySenderPhone(session, phone);
+            return session;
+          });
+          path = sessionPath(selection.sessionId);
+          if (sendsMessage) {
+            const {sessionId, fallbackFromSessionId} = selection;
+            sender = {sessionId, ...(fallbackFromSessionId ? {fallbackFromSessionId} : {})};
           }
+          parts.path = path + parts.path.slice(primaryPath.length);
         }
         if (parts.path === path + '/messages/quick-reply' && channel === 'web') {
           const body = object(parts.body);
@@ -243,7 +269,7 @@ export class WaxumV5 extends WaxumV4 {
         results.push({json: {success: true, provider: 'waxum', operation, data,
           ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
           ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
-          waxum: {sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
+          waxum: {...sender, sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
         const code = error instanceof WaxumError ? error.code : 'WAXUM_API_ERROR';

@@ -30,6 +30,8 @@ function translateProperty(property: INodeProperties): INodeProperties {
     ...(property.description ? {description: translate(property.description)} : {}),
     ...(property.placeholder ? {placeholder: translate(property.placeholder)} : {}),
     ...(property.hint ? {hint: translate(property.hint)} : {}),
+    ...(property.typeOptions?.multipleValueButtonText ? {typeOptions: {...property.typeOptions,
+      multipleValueButtonText: translate(property.typeOptions.multipleValueButtonText)}} : {}),
     ...(property.options ? {options: property.options.map(option => {
       if ('values' in option) {
         return {...option, displayName: translate(option.displayName), values: option.values.map(translateProperty)};
@@ -62,7 +64,7 @@ export function addLanguageSelector(node: INodeType): INodeType {
       : property;
     // n8n clears dependent option values when a parameter changes. A root
     // reference keeps that cleanup from treating a collection as a select.
-    const languageCondition = property.type === 'collection' ? '/' + languageParameter : languageParameter;
+    const languageCondition = (property.type === 'collection' || property.type === 'fixedCollection') ? '/' + languageParameter : languageParameter;
     const english = {...definition, displayOptions: {...definition.displayOptions,
       hide: {...definition.displayOptions?.hide, [languageCondition]: [portuguese]}}};
     const localized = {...translateProperty(definition), displayOptions: {...definition.displayOptions,

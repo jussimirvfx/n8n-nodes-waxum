@@ -1,5 +1,5 @@
 import { sleep as n8nSleep } from 'n8n-workflow';
-import { checkSession, confirmSend, fail, object, recipient, resolveTarget, sessionPath, type Json, type Request } from './transport';
+import { canChangeSender, checkSession, confirmSend, fail, object, recipient, resolveTarget, selectSender, sessionPath, type Json, type Request } from './transport';
 
 export const MAX_BINARY_BYTES = 16 * 1024 * 1024;
 export const MEDIA_OPERATIONS = ['image', 'video', 'audio', 'sticker', 'document'];
@@ -20,6 +20,7 @@ export const OPERATIONS = [
 
 export interface ActionInput {
   operation: string; sessionId: string; to: string; text: string;
+  fallbackSessions?: unknown;
   fields: Json; mediaData?: Json;
   options: { validationOnly?: boolean; expectedSenderPhone?: string; delayMs?: number; linkPreview?: boolean; replyTo?: string };
 }
@@ -170,7 +171,7 @@ function bodyFor(input: ActionInput): Json {
 export async function runAction(input: ActionInput, request: Request, sleep = n8nSleep): Promise<Json> {
   const op = input.operation;
   if (!OPERATIONS.some(([value]) => value === op)) fail('INVALID_OPERATION', 'Select a valid Waxum operation.');
-  const sid = input.sessionId.trim(), path = sessionPath(sid), f = input.fields;
+  const primaryId = input.sessionId.trim(), f = input.fields;
   // Validate all parameters before any request or effect.
   const target = NO_DESTINATION.includes(op) ? null : destination(input.to);
   if (target && (target.group || target.to.endsWith('@lid')) && ['check', 'contactInfo'].includes(op)) fail('INVALID_RECIPIENT', 'This lookup requires an individual phone number.');
@@ -187,7 +188,11 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
     case 'presence': suffix = '/presence/set'; payload = body; break;
   }
   const delay = boundedNumber(input.options.delayMs ?? 0, 0, 10000, 'Delay Before Action', true);
-  const session = await checkSession(sid, input.options.expectedSenderPhone, request, !STORED_OPERATIONS.includes(op));
+  const viableFallback = createsMessage && target && !input.options.validationOnly && canChangeSender(target.to, input.options.replyTo)
+    ? input.fallbackSessions : undefined;
+  const {session, sessionId: sid, ...sender} = await selectSender(primaryId, input.options.expectedSenderPhone, viableFallback,
+    (id, phone, hasFallback) => checkSession(id, phone, request, !STORED_OPERATIONS.includes(op), hasFallback ? 'whatsapp_web' : undefined));
+  const path = sessionPath(sid);
   if (op === 'sessionStatus') return {success: true, provider: 'waxum', operation: op, data: session, waxum: {sessionId: sid}};
   let canonical = '';
   if (target) {
@@ -211,7 +216,7 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
     if (mutates) fail('ACTION_UNCERTAIN', 'Waxum did not confirm the action. Check the history before retrying to avoid duplicates.', true);
     return fail('QUERY_FAILED', 'The Waxum lookup failed. Check the session and input fields.');
   }
-  const result = object(response), context = {sessionId: sid, ...(canonical ? {canonicalTo: canonical} : {})};
+  const result = object(response), context = {sessionId: sid, ...sender, ...(canonical ? {canonicalTo: canonical} : {})};
   if (sendsMessage) {
     if (!createsMessage && (typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent'))) {
       fail('SEND_UNCONFIRMED', 'Waxum did not confirm the action. Check the history before retrying.', true);

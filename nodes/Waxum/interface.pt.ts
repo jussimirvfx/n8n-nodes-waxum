@@ -1,4 +1,8 @@
 export const interfacePortuguese: Readonly<Record<string, string>> = {
+  "Fallback Sessions": "Instâncias fallback",
+  "Fallback Session": "Instância fallback",
+  "Add Fallback Session": "Adicionar instância fallback",
+  "Use a fallback from the same Waxum credential when the main session is offline before sending.": "Usa uma reserva da mesma credencial Waxum se a principal estiver desconectada antes do envio.",
   "Add Option": "Adicionar opção",
   "Address": "Endereço",
   "Available": "Disponível",

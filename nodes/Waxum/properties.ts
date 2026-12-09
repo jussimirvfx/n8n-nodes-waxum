@@ -1,5 +1,6 @@
 import type { INodeProperties } from 'n8n-workflow';
-import { MEDIA_OPERATIONS, NO_DESTINATION, OPERATIONS } from './actions';
+import { fallbackSessionsProperty } from './sessionOptions';
+import { MEDIA_OPERATIONS, NO_DESTINATION, OPERATIONS, SEND_OPERATIONS } from './actions';
 
 function field(displayName: string, name: string, type: INodeProperties['type'], value: unknown, operations: string[], extra: Partial<INodeProperties> = {}): INodeProperties {
   return {displayName, name, type, default: value as INodeProperties['default'], displayOptions: {show: {operation: operations}}, ...extra};
@@ -43,6 +44,7 @@ export const properties: INodeProperties[] = [
   field('Chat ID (JID)', 'chatJid', 'string', '', ['receipts'], {required: true, description: 'JID returned by Waxum, including @lid. For groups, the receipt summary covers at least one participant.'}),
   field('Received Media Metadata', 'mediaMetadata', 'json', '{}', ['downloadMedia'], {required: true, description: 'Object with direct_path, media_key, file_sha256, file_enc_sha256, file_length, and media_type'}),
   field('Output Binary Field', 'outputBinaryProperty', 'string', 'data', ['downloadMedia'], {required: true}),
+  fallbackSessionsProperty({show: {operation: SEND_OPERATIONS}}),
   {displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
     {displayName: 'Delay Before Action (Ms)', name: 'delayMs', type: 'number', typeOptions: {minValue: 0, maxValue: 10000}, default: 0},
     {displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Sender phone number with country code. Sending is blocked if a different number is connected to the session.'},
