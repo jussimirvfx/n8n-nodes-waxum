@@ -5,7 +5,7 @@ import { apiBase, fail, object, sessionPath, WaxumError } from './transport';
 import { addLanguageSelector } from './localization';
 import { searchFallbackSessions, searchSessions, sessionModes } from './sessionOptions';
 import { readFallback, withExecutionOverrides } from './fallbackConnection';
-import { fallbackConnectionType, primaryWaxumTypes } from './fallbackSocket';
+import { fallbackOutput, supplyFallbackSession } from './fallbackSocket';
 
 class WaxumFallbackV1 implements INodeType {
   description: INodeTypeDescription = {
@@ -14,6 +14,7 @@ class WaxumFallbackV1 implements INodeType {
     icon: 'file:waxum.svg',
     group: ['output'],
     version: 1,
+    hidden: true,
     description: 'Send the original Waxum message through a reserve session',
     defaults: {name: 'Waxum Fallback'},
     inputs: [NodeConnectionTypes.Main],
@@ -86,11 +87,11 @@ class WaxumFallbackV2 implements INodeType {
     icon:'file:waxum.svg',
     group:['output'],
     version:2,
+    hidden:true,
     description:'Configure a reserve session for the connected Waxum node',
     defaults:{name:'Waxum Fallback'},
     inputs:[],
-    outputs:[{type:fallbackConnectionType, displayName:'Fallback', maxConnections:1,
-      filter:{nodes:primaryWaxumTypes}}],
+    outputs:[fallbackOutput],
     credentials:[{name:'waxumApi',required:true}],
     properties:[
       {displayName:'Fallback Session',name:'sessionId',type:'resourceLocator',required:true,
@@ -103,12 +104,7 @@ class WaxumFallbackV2 implements INodeType {
   methods = {listSearch:{searchSessions}};
 
   async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
-    const value = this.getNodeParameter('sessionId', itemIndex, '');
-    const sessionId = (typeof value === 'string' ? value : String(object(value).value ?? '')).trim();
-    sessionPath(sessionId);
-    return {response:{kind:'waxum-fallback-session',sessionId,
-      credentialId:this.getNode().credentials?.waxumApi?.id,
-      expectedSenderPhone:this.getNodeParameter('expectedSenderPhone', itemIndex, '')}};
+    return supplyFallbackSession(this, itemIndex);
   }
 }
 

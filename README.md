@@ -51,7 +51,7 @@ An immediate WhatsApp Web send succeeds as soon as the WhatsApp server acknowled
 
 ### Connected fallback session
 
-In Waxum version 8, turn on **Enable Fallback Session** at the bottom of **Parameters**. Click **+** on the **Fallback** connector below the node and add **Waxum Fallback**. Select the same credential and the reserve session in that sub-node.
+Turn on **Enable Fallback Session** at the bottom of **Parameters**. Click **+** on the **Fallback** connector below the sender and add **Waxum**. In the new Waxum node, choose **Fallback Session** in **Category**. Select the same credential and choose a reserve session. Workflows with the previous **Waxum Fallback** node can still use it.
 
 The sub-node supplies the reserve session only. The main Waxum node retains the original recipient and content and uses the reserve if the primary session is confirmed disconnected before dispatch. An uncertain send remains an error.
 

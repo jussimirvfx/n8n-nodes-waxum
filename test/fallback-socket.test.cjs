@@ -16,8 +16,8 @@ const nodeTypes = {
   },
 };
 
-function makeMain(parameters) {
-  return {id:'1',name:'Waxum',type:mainType,typeVersion:8,position:[0,0],
+function makeMain(parameters, typeVersion=8) {
+  return {id:'1',name:'Waxum',type:mainType,typeVersion,position:[0,0],
     credentials:{waxumApi:{id:'credential-1',name:'test'}},
     parameters:{resource:'web:send',operation:'send/text',sessionId:mainId,arg_to:group,
       arg_text:'Texto original', ...parameters}};
@@ -26,8 +26,8 @@ function makeMain(parameters) {
 const reserve = {id:'2',name:'Waxum Fallback',type:reserveType,typeVersion:2,position:[0,160],
   credentials:{waxumApi:{id:'credential-1',name:'test'}},parameters:{sessionId:reserveId}};
 
-function fallbackPort(parameters) {
-  const main = makeMain(parameters);
+function fallbackPort(parameters, typeVersion=8) {
+  const main = makeMain(parameters,typeVersion);
   const workflow = new Workflow({id:'01',name:'Canvas simulado',nodes:[main,reserve],connections:{},active:false,nodeTypes});
   const type = nodeTypes.getByNameAndVersion(main.type,main.typeVersion);
   return NodeHelpers.getNodeInputs(workflow,main,type.description);
@@ -47,14 +47,14 @@ test('a chave nos parâmetros controla o encaixe inferior nativo', () => {
   assert.deepEqual(nodeTypes.getByNameAndVersion(reserveType,1).description.outputs,['main']);
 });
 
-function setup({primaryOnline=false, uncertain=false, parameters={}, substitute}={}) {
-  const main = makeMain({enableFallback:true,...parameters});
-  const primary = nodeTypes.getByNameAndVersion(mainType,8);
-  const backup = nodeTypes.getByNameAndVersion(reserveType,2);
+function setup({primaryOnline=false, uncertain=false, parameters={}, substitute, typeVersion=8, reserveOverride=reserve}={}) {
+  const main = makeMain({enableFallback:true,...parameters},typeVersion);
+  const primary = nodeTypes.getByNameAndVersion(mainType,typeVersion);
+  const backup = nodeTypes.getByNameAndVersion(reserveOverride.type,reserveOverride.typeVersion);
   const posts=[], sessionChecks=[], requestedPorts=[];
   const supplyContext = {
-    getNode:()=>reserve,
-    getNodeParameter:(key,_i,defaultValue)=>reserve.parameters[key]??defaultValue,
+    getNode:()=>reserveOverride,
+    getNodeParameter:(key,_i,defaultValue)=>reserveOverride.parameters[key]??defaultValue,
   };
   const context = {
     getNode:()=>main,getExecutionId:()=> 'test',getWorkflow:()=>({id:'01'}),
@@ -112,4 +112,60 @@ test('uma reserva com outra credencial é rejeitada antes de qualquer envio', as
   await assert.rejects(f.run());
   assert.deepEqual(f.sessionChecks,[mainId]);
   assert.equal(f.posts.length,0);
+});
+
+
+const originalWaxumReserve = {...reserve,type:mainType,typeVersion:9,
+  parameters:{resource:'fallback:session',sessionId:{__rl:true,mode:'list',value:reserveId}}};
+
+test('o seletor do conector aceita Waxum e o mesmo tipo muda de papel pela categoria', () => {
+  const description=nodeTypes.getByNameAndVersion(mainType,9).description;
+  const [main,port]=fallbackPort({enableFallback:true},9);
+  assert.equal(main,'main');
+  assert.ok(port.filter.nodes.includes(mainType));
+  assert.ok(!port.filter.nodes.includes(reserveType));
+  assert.deepEqual(fallbackPort({enableFallback:false},9),['main']);
+  assert.ok(packageNodes[reserveType].description.hidden);
+  assert.ok(description.outputs.includes('ai_tool'));
+  const category=description.properties.find(property=>property.name==='resource');
+  assert.ok(category.options.some(option=>option.value==='fallback:session'));
+  const initial={...originalWaxumReserve,parameters:{resource:category.default}};
+  const selected={...originalWaxumReserve};
+  const sender=makeMain({enableFallback:true},9);
+  for (const [node, expected] of [[initial,['main','ai_tool']], [selected,['ai_tool']], [sender,['main']]]) {
+    const workflow=new Workflow({id:'01',name:'Canvas simulado',nodes:[node],connections:{},active:false,nodeTypes});
+    assert.deepEqual(NodeHelpers.getNodeOutputs(workflow,node,description)
+      .map(output=>typeof output==='string'?output:output.type),expected);
+    if (node===selected) assert.deepEqual(NodeHelpers.getNodeInputs(workflow,node,description),[]);
+  }
+});
+
+test('o Waxum original fornece a reserva e somente o remetente principal executa o envio', async () => {
+  const f=setup({typeVersion:9,reserveOverride:originalWaxumReserve});
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.sessionChecks,[mainId,reserveId]);
+  assert.deepEqual(f.posts,[{path:'/api/v1/sessions/reserva/messages/text',
+    body:{to:group,text:'Texto original',link_preview:false}}]);
+  assert.equal(sent.json.sendStatus,'sent');
+  assert.equal(sent.json.waxum.fallbackFromSessionId,mainId);
+});
+
+test('um Waxum comum ligado à reserva não fornece instância nem envia', async () => {
+  const wrongMode={...originalWaxumReserve,parameters:{resource:'web:send',sessionId:reserveId}};
+  const f=setup({typeVersion:9,reserveOverride:wrongMode});
+  await assert.rejects(f.run());
+  assert.deepEqual(f.sessionChecks,[mainId]);
+  assert.equal(f.posts.length,0);
+
+  const reserveAsSender=setup({typeVersion:9,parameters:{resource:'fallback:session'}});
+  await assert.rejects(reserveAsSender.run());
+  assert.deepEqual(reserveAsSender.sessionChecks,[]);
+  assert.equal(reserveAsSender.posts.length,0);
+});
+
+test('uma tentativa incerta no Waxum original não aciona a reserva', async () => {
+  const f=setup({typeVersion:9,reserveOverride:originalWaxumReserve,primaryOnline:true,uncertain:true});
+  await assert.rejects(f.run());
+  assert.deepEqual(f.requestedPorts,[]);
+  assert.equal(f.posts.length,1);
 });

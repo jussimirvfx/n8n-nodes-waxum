@@ -1,8 +1,9 @@
-import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodePropertyOptions } from 'n8n-workflow';
+import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodePropertyOptions, ISupplyDataFunctions, SupplyData } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
-import { fallbackInputs, fallbackSwitch, linkedFallback } from './fallbackSocket';
+import { fallbackInputs, fallbackOutputs, fallbackResource, fallbackSwitch, linkedFallback,
+  supplyFallbackSession, unconfiguredResource } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, SEND_OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
@@ -50,12 +51,12 @@ function operationFields(action: CatalogAction): INodeProperties[] {
   });
 }
 
-function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): INodeProperties[] {
+function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8 | 9): INodeProperties[] {
   const resources: INodePropertyOptions[] = [];
   const nativeResources = version >= 6;
   const properties: INodeProperties[] = [nativeResources
     ? {displayName: 'Category', name: 'resource', type: 'options',
-        default: 'web:info', noDataExpression: true, options: resources}
+        default: version === 9 ? unconfiguredResource : 'web:info', noDataExpression: true, options: resources}
     : {displayName: 'Channel', name: 'apiChannel', type: 'hidden', default: 'web',
         noDataExpression: true, options: [...channels]}];
   for (const {value: channel} of channels) {
@@ -92,13 +93,27 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): I
       });
     }
   }
+  if (version === 9) {
+    resources.unshift({name:'Choose a Category',value:unconfiguredResource});
+    resources.push({name:'Fallback Session',value:fallbackResource});
+    properties.push({
+      displayName:'Operation', name:'operation', type:'hidden', default:'fallback/session',
+      displayOptions:{show:{resource:[fallbackResource]}},
+    });
+    properties.push({
+      displayName:'Expected Sender Phone Number', name:'expectedSenderPhone', type:'string', default:'',
+      description:'Sender phone number with country code. Sending is blocked if a different number is connected to the session.',
+      displayOptions:{show:{resource:[fallbackResource]}},
+    });
+  }
   const legacyVisibility = nativeResources
     ? {resource: ['web:validated']} : {apiChannel: ['web'], category: [validatedCategory]};
   for (const property of legacy) {
     if (property.name === 'sessionId') {
       properties.push({...property,
         ...(nativeResources ? {typeOptions: {...property.typeOptions, loadOptionsDependsOn: ['resource']}} : {}),
-        displayOptions: {hide: {operation: globalActions}},
+        displayOptions: {hide: {operation: globalActions,
+          ...(version === 9 ? {resource:[unconfiguredResource]} : {})}},
       });
       continue;
     }
@@ -114,7 +129,7 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): I
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
     displayOptions: {show: {operation: actions.filter(action => action.confirm).map(action => action.id)}}});
-  if (version === 8) properties.push(...fallbackSwitch(fallbackOperations));
+  if (version === 8 || version === 9) properties.push(...fallbackSwitch(fallbackOperations, version));
   return properties;
 }
 
@@ -171,17 +186,30 @@ async function requestParts(context: IExecuteFunctions, index: number, action: C
 }
 
 export class WaxumV5 extends WaxumV4 {
-  constructor(version: 5 | 6 | 7 | 8 = 5) {
+  constructor(version: 5 | 6 | 7 | 8 | 9 = 5) {
     super();
     this.description = {...this.description, version,
-      ...(version === 8 ? {inputs: fallbackInputs(fallbackOperations)} : {}),
+      ...(version === 8 || version === 9 ? {inputs: fallbackInputs(fallbackOperations, version)} : {}),
+      ...(version === 9 ? {outputs: fallbackOutputs()} : {}),
       properties: catalogProperties(this.description.properties, version)};
+  }
+
+  async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
+    if (this.getNode().typeVersion < 9 || this.getNodeParameter('resource', itemIndex, '') !== fallbackResource) {
+      throw new NodeOperationError(this.getNode(), 'Choose Fallback Session in Category to use this Waxum node as a reserve.');
+    }
+    return supplyFallbackSession(this, itemIndex);
   }
 
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     if (!this.getInputData().length) return [[]];
-    const operation = String(this.getNodeParameter('operation', 0));
     const typeVersion = this.getNode().typeVersion;
+    if (typeVersion >= 9) {
+      const resource = this.getNodeParameter('resource', 0, unconfiguredResource);
+      if (resource === fallbackResource) throw new NodeOperationError(this.getNode(), 'This Waxum node supplies the reserve session to the connected sender.');
+      if (resource === unconfiguredResource) throw new NodeOperationError(this.getNode(), 'Select a category and operation before running this Waxum node.');
+    }
+    const operation = String(this.getNodeParameter('operation', 0));
     const [channel, category] = typeVersion >= 6
       ? String(this.getNodeParameter('resource', 0)).split(':')
       : [this.getNodeParameter('apiChannel', 0, 'web'), this.getNodeParameter('category', 0)];

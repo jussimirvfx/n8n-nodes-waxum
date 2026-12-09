@@ -1,6 +1,9 @@
 export const interfacePortuguese: Readonly<Record<string, string>> = {
   "Fallback Sessions": "Instâncias fallback",
   "Send the original Waxum message through a reserve session": "Envia a mensagem original do Waxum pela instância reserva",
+  "Choose a Category": "Escolha uma categoria",
+  "Connect a Waxum node below this node on the canvas.": "Conecte um nó Waxum no encaixe abaixo deste nó no canvas.",
+  "Connect Waxum below this node and choose Fallback Session in Category.": "Conecte um Waxum abaixo deste nó e escolha “Instância fallback” em Categoria.",
   "Enable Fallback Session": "Ativar instância fallback",
   "Connect a Waxum Fallback node below this node on the canvas.": "Conecte um nó Waxum Fallback no encaixe abaixo deste nó no canvas.",
   "Configure a reserve session for the connected Waxum node": "Configura uma instância reserva para o nó Waxum conectado",
