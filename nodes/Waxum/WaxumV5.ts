@@ -7,7 +7,7 @@ import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackPriorityProp
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, SEND_OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, canChangeSender, confirmSend, fail, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
+import { apiBase, canChangeSender, confirmSend, fail, httpStatus, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -317,7 +317,7 @@ export class WaxumV5 extends WaxumV4 {
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
         const code = error instanceof WaxumError ? error.code : 'WAXUM_API_ERROR';
-        const status = Number(object(error).httpCode ?? object(error).statusCode);
+        const status = httpStatus(error);
         const message = error instanceof WaxumError ? error.message :
           status === 401 || status === 403 ? 'The Waxum credential does not have permission for this operation or session.' :
             Number.isInteger(status) && status >= 400 && status <= 599 ? 'Waxum returned HTTP ' + status + '.' :

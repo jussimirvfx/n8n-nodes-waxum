@@ -65,7 +65,7 @@ The reserve uses the original evaluated message parameters. It only attempts sen
 
 ### Fallback sessions on earlier versions
 
-For immediate sends, select **Add Fallback Session** and choose a reserve from the same Waxum credential. If the primary session is disconnected before sending, the node checks reserves in order and uses the same message, media, and recipient. The response identifies the selected sender in `waxum.sessionId` and the primary in `waxum.fallbackFromSessionId` when a reserve is used. Uncertain sends, scheduled sends, and sender-specific message or media references are excluded.
+For immediate sends, select **Add Fallback Session** and choose a reserve from the same Waxum credential. If the primary session is missing or disconnected before sending, the node checks reserves in order and uses the same message, media, and recipient. The response identifies the selected sender in `waxum.sessionId` and the primary in `waxum.fallbackFromSessionId` when a reserve is used. Uncertain sends, scheduled sends, and sender-specific message or media references are excluded.
 
 ## API documentation
 

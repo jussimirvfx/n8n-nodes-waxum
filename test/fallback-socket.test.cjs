@@ -47,7 +47,7 @@ test('a chave nos parâmetros controla o encaixe inferior nativo', () => {
   assert.deepEqual(nodeTypes.getByNameAndVersion(reserveType,1).description.outputs,['main']);
 });
 
-function setup({primaryOnline=false, uncertain=false, parameters={}, substitute, typeVersion=8, reserveOverride=reserve, onlineReserves=[reserveId]}={}) {
+function setup({primaryOnline=false, uncertain=false, parameters={}, substitute, typeVersion=8, reserveOverride=reserve, onlineReserves=[reserveId], sessionHttpErrors={}, sendHttpError}={}) {
   const main = makeMain({enableFallback:true,...parameters},typeVersion);
   const primary = nodeTypes.getByNameAndVersion(mainType,typeVersion);
   const backup = nodeTypes.getByNameAndVersion(reserveOverride.type,reserveOverride.typeVersion);
@@ -75,10 +75,12 @@ function setup({primaryOnline=false, uncertain=false, parameters={}, substitute,
       if (options.method==='GET') {
         const id=path.split('/').at(-1);
         sessionChecks.push(id);
+        if (sessionHttpErrors[id]) throw Object.assign(new Error('Session lookup failed'),{httpCode:String(sessionHttpErrors[id])});
         const online=id===mainId ? primaryOnline : onlineReserves.includes(id);
         return {id,status:online?'logged_in':'disconnected',is_logged_in:online,provider:'whatsapp_web'};
       }
       posts.push({path,body:options.body});
+      if (sendHttpError) throw Object.assign(new Error('Send request failed'),{httpCode:String(sendHttpError)});
       return {status:uncertain?'unconfirmed':'sent',message_id:'mock',server_ack:!uncertain,to:options.body.to};
     }},
   };
@@ -278,4 +280,42 @@ test('envios ocultam prévia e horário no editor e preservam valores salvos', (
   const blastStart = description.properties.find(field=>field.name==='arg_send_at'
     && field.displayOptions?.show?.operation?.includes('blast/create'));
   assert.equal(blastStart.type,'string');
+});
+
+
+test('HTTP 404 na consulta da principal usa a Leads 2 sem tentar enviar pela sessão ausente', async () => {
+  const f=setup({typeVersion:9,sessionHttpErrors:{[mainId]:404},
+    substitute:[{...reserveData('leads-3'),priority:2},{...reserveData('leads-2'),priority:1}],
+    onlineReserves:['leads-2','leads-3']});
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.sessionChecks,[mainId,'leads-2']);
+  assert.deepEqual(f.posts,[{path:'/api/v1/sessions/leads-2/messages/text',
+    body:{to:group,text:'Texto original',link_preview:false}}]);
+  assert.equal(sent.json.sendStatus,'sent');
+});
+
+test('HTTP 404 na primeira reserva permite usar a próxima', async () => {
+  const f=setup({typeVersion:9,sessionHttpErrors:{[mainId]:404,'leads-2':404},
+    substitute:[{...reserveData('leads-2'),priority:1},{...reserveData('leads-3'),priority:2}],
+    onlineReserves:['leads-3']});
+  const [[sent]]=await f.run();
+  assert.deepEqual(f.sessionChecks,[mainId,'leads-2','leads-3']);
+  assert.equal(f.posts.length,1);
+  assert.equal(sent.json.waxum.sessionId,'leads-3');
+});
+
+test('HTTP 404 no POST de envio não aciona o fallback', async () => {
+  const f=setup({typeVersion:9,primaryOnline:true,sendHttpError:404});
+  await assert.rejects(f.run(),/404/);
+  assert.deepEqual(f.requestedPorts,[]);
+  assert.equal(f.posts.length,1);
+});
+
+test('erros de acesso e falhas internas na consulta não acionam a reserva', async () => {
+  for (const status of [401,403,500]) {
+    const f=setup({typeVersion:9,sessionHttpErrors:{[mainId]:status}});
+    await assert.rejects(f.run());
+    assert.deepEqual(f.requestedPorts,[]);
+    assert.equal(f.posts.length,0);
+  }
 });
