@@ -3,6 +3,7 @@ import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 import { apiBase, object, fail, WaxumError, type Json, type Request } from './transport';
 import { MAX_BINARY_BYTES, MEDIA_OPERATIONS, decodedMedia, mediaFileInfo, mediaMetadata, required, runAction, type ActionInput } from './actions';
 import { properties } from './properties';
+import { linkedFallback } from './fallbackSocket';
 import { searchFallbackSessions, searchSessions } from './sessionOptions';
 
 const FIELD_DEFAULTS: Json = {ptt: false, selectableCount: 1, limit: 50, offset: 0};
@@ -57,7 +58,7 @@ export class WaxumV3 implements INodeType {
         const session = parameter('sessionId');
         const sessionId = usesSessionLocator && typeof session !== 'string' ? object(session).value ?? '' : session;
         const input: ActionInput = {operation, sessionId: String(sessionId), to: String(parameter('to')),
-          text: String(parameter('text')), fallbackSessions: this.getNode().typeVersion < 7 ? parameter('fallbackSessions', {}) : undefined, fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
+          text: String(parameter('text')), fallbackSessions: this.getNode().typeVersion < 7 ? parameter('fallbackSessions', {}) : linkedFallback(this, i), fields: Object.fromEntries(FIELD_NAMES.map(key => [key, parameter(key, FIELD_DEFAULTS[key] ?? '')])), options};
         if (MEDIA_OPERATIONS.includes(operation)) {
           const source = String(parameter('mediaSource', 'url'));
           if (source === 'binary') {

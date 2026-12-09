@@ -1,12 +1,13 @@
-import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeType, INodeTypeDescription } from 'n8n-workflow';
-import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeType, INodeTypeDescription, ISupplyDataFunctions, SupplyData } from 'n8n-workflow';
+import { NodeConnectionTypes, NodeOperationError, VersionedNodeType } from 'n8n-workflow';
 import { WaxumV5 } from './WaxumV5';
 import { apiBase, fail, object, sessionPath, WaxumError } from './transport';
 import { addLanguageSelector } from './localization';
-import { searchFallbackSessions, sessionModes } from './sessionOptions';
+import { searchFallbackSessions, searchSessions, sessionModes } from './sessionOptions';
 import { readFallback, withExecutionOverrides } from './fallbackConnection';
+import { fallbackConnectionType, primaryWaxumTypes } from './fallbackSocket';
 
-export class WaxumFallback implements INodeType {
+class WaxumFallbackV1 implements INodeType {
   description: INodeTypeDescription = {
     displayName: 'Waxum Fallback',
     name: 'waxumFallback',
@@ -74,5 +75,47 @@ export class WaxumFallback implements INodeType {
       }
     }
     return [result];
+  }
+}
+
+
+class WaxumFallbackV2 implements INodeType {
+  description: INodeTypeDescription = {
+    displayName:'Waxum Fallback',
+    name:'waxumFallback',
+    icon:'file:waxum.svg',
+    group:['output'],
+    version:2,
+    description:'Configure a reserve session for the connected Waxum node',
+    defaults:{name:'Waxum Fallback'},
+    inputs:[],
+    outputs:[{type:fallbackConnectionType, displayName:'Fallback', maxConnections:1,
+      filter:{nodes:primaryWaxumTypes}}],
+    credentials:[{name:'waxumApi',required:true}],
+    properties:[
+      {displayName:'Fallback Session',name:'sessionId',type:'resourceLocator',required:true,
+        default:{__rl:true,mode:'list',value:''},modes:sessionModes},
+      {displayName:'Expected Sender Phone Number',name:'expectedSenderPhone',type:'string',default:'',
+        description:'Sender phone number with country code. Sending is blocked if a different number is connected to the session.'},
+    ],
+  };
+
+  methods = {listSearch:{searchSessions}};
+
+  async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
+    const value = this.getNodeParameter('sessionId', itemIndex, '');
+    const sessionId = (typeof value === 'string' ? value : String(object(value).value ?? '')).trim();
+    sessionPath(sessionId);
+    return {response:{kind:'waxum-fallback-session',sessionId,
+      credentialId:this.getNode().credentials?.waxumApi?.id,
+      expectedSenderPhone:this.getNodeParameter('expectedSenderPhone', itemIndex, '')}};
+  }
+}
+
+export class WaxumFallback extends VersionedNodeType {
+  constructor() {
+    const original = new WaxumFallbackV1();
+    const connected = new WaxumFallbackV2();
+    super({1:original, 2:addLanguageSelector(connected)}, {...connected.description, defaultVersion:2});
   }
 }
