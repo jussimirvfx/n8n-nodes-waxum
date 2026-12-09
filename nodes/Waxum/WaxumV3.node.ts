@@ -45,10 +45,10 @@ export class WaxumV3 implements INodeType {
         const operation = String(parameter('operation', 'text'));
         const options = object(parameter('options', {})) as ActionInput['options'];
         let base = '';
-        const request: Request = async (method, path, body) => {
+        const request: Request = async (method, path, body, timeoutMs) => {
           if (!base) base = apiBase(String((await this.getCredentials(credentialType)).baseUrl));
           return this.helpers.httpRequestWithAuthentication.call(this, credentialType, {method, url: base + path,
-            ...(body ? {body: body as IDataObject} : {}), json: true, timeout: 45000, disableFollowRedirect: true});
+            ...(body ? {body: body as IDataObject} : {}), json: true, timeout: timeoutMs ?? 45000, disableFollowRedirect: true});
         };
         let binary: INodeExecutionData['binary'];
         const session = parameter('sessionId');
@@ -81,7 +81,8 @@ export class WaxumV3 implements INodeType {
       } catch (error) {
         const message = error instanceof WaxumError ? error.message : 'The action failed. Check the input fields and selected credentials.';
         if (!this.continueOnFail()) throw new NodeOperationError(this.getNode(), message, {itemIndex: i, description: error instanceof WaxumError ? error.code : 'WAXUM_ERROR'});
-        result.push({json: {success: false, error: message, code: error instanceof WaxumError ? error.code : 'WAXUM_ERROR', uncertain: error instanceof WaxumError && error.uncertain}, pairedItem: {item: i},
+        result.push({json: {success: false, error: message, code: error instanceof WaxumError ? error.code : 'WAXUM_ERROR', uncertain: error instanceof WaxumError && error.uncertain,
+            ...(error instanceof WaxumError ? error.delivery : undefined)}, pairedItem: {item: i},
           ...(this.getNode().onError === 'continueErrorOutput' ? {error: new NodeOperationError(this.getNode(), message, {itemIndex: i})} : {})});
       }
     }

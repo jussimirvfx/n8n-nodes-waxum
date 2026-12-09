@@ -23,7 +23,7 @@ export class WaxumLegacy implements INodeType {
       { displayName: 'Caption', name: 'caption', type: 'string', typeOptions: { rows: 4 }, default: '', displayOptions: { show: { operation: ['document'] } } },
       { displayName: 'Options', name: 'options', type: 'collection', placeholder: 'Add Option', default: {}, options: [
         { displayName: 'Validate Only', name: 'validationOnly', type: 'boolean', default: false, description: 'Whether to check the session and recipient without sending a message' },
-        { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Phone number that must be connected to the session' },
+        { displayName: 'Expected Sender Phone Number', name: 'expectedSenderPhone', type: 'string', default: '', description: 'Sender phone number with country code. Sending is blocked if a different number is connected to the session.' },
         { displayName: 'Delay Before Sending (Ms)', name: 'delayMs', type: 'number', typeOptions: { minValue: 0, maxValue: 10000 }, default: 0 },
         { displayName: 'Link Preview', name: 'linkPreview', type: 'boolean', default: false, description: 'Whether to include a link preview in the message' },
       ] },
@@ -51,9 +51,9 @@ export class WaxumLegacy implements INodeType {
           caption: String(this.getNodeParameter('caption', i, '') ?? ''),
           options: this.getNodeParameter('options', i, {}) as SendInput['options'],
         };
-        const output = await sendText(input, async (method, path, body) => this.helpers.httpRequestWithAuthentication.call(this, 'waxumApi', {
+        const output = await sendText(input, async (method, path, body, timeoutMs) => this.helpers.httpRequestWithAuthentication.call(this, 'waxumApi', {
           method, url: base + path, ...(body ? { body: body as IDataObject } : {}),
-          json: true, timeout: 45000, disableFollowRedirect: true,
+          json: true, timeout: timeoutMs ?? 45000, disableFollowRedirect: true,
         }));
         if (output.waxum && typeof output.waxum === 'object') {
           output.waxum = { ...output.waxum as IDataObject, sourceWorkflowId: this.getWorkflow().id,
@@ -65,7 +65,8 @@ export class WaxumLegacy implements INodeType {
         if (this.continueOnFail()) {
           result.push({ json: { success: false, error: message,
             code: error instanceof WaxumError ? error.code : 'WAXUM_ERROR',
-            uncertain: error instanceof WaxumError && error.uncertain }, pairedItem: { item: i },
+            uncertain: error instanceof WaxumError && error.uncertain,
+            ...(error instanceof WaxumError ? error.delivery : undefined) }, pairedItem: { item: i },
             // n8n recognizes rich error envelopes on its error output through this marker.
             ...(this.getNode().onError === 'continueErrorOutput' ? {
               error: new NodeOperationError(this.getNode(), message, { itemIndex: i }),

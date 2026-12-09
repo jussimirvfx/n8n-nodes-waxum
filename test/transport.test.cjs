@@ -10,7 +10,7 @@ function fake(overrides = {}) {
     if (path.endsWith('/contacts/check')) return overrides.lookup ?? { results: [{ is_registered: true, jid: '554799999999@s.whatsapp.net' }] };
     if (path.endsWith('/messages/text') || path.endsWith('/messages/document')) {
       if (overrides.sendError) throw new Error('network timeout with sensitive upstream body');
-      return overrides.response ?? { status: 'sent', message_id: 'TEST-123', timestamp: 12345, to: '123@lid' };
+      return overrides.response ?? { status: 'sent', server_ack: true, message_id: 'TEST-123', timestamp: 12345, to: '123456789@lid' };
     }
     return overrides.session ?? { id: sessionId, status: 'logged_in', is_logged_in: true, phone_number: '12025550101' };
   };
@@ -21,7 +21,7 @@ test('envio preserva texto, telefone solicitado e formato de saída anterior', a
   assert.equal(f.calls.length, 3);
   assert.deepEqual(f.calls[2].body, { to: '554799999999', text: input.text, link_preview: false });
   assert.equal(result.data.key.remoteJid, input.to + '@s.whatsapp.net');
-  assert.equal(result.data.waxum.to, '123@lid');
+  assert.equal(result.data.waxum.to, '123456789@lid');
   assert.equal(result.accepted, true); assert.equal(result.deliveryStatus, 'unconfirmed');
 });
 test('prévia confere API mas não chama nenhum endpoint de mensagem', async () => {
@@ -30,7 +30,9 @@ test('prévia confere API mas não chama nenhum endpoint de mensagem', async () 
   assert.equal(f.calls.length, 2); assert.ok(f.calls.every(c => !c.path.includes('/messages/')));
 });
 test('grupos preservam o JID e dispensam consulta de telefone', async () => {
-  const f = fake(); await sendText({ ...input, to: '120363123456789@g.us' }, f.request);
+  const to = '120363123456789@g.us';
+  const f = fake({ response: { status: 'sent', server_ack: true, message_id: 'TEST-123', to } });
+  await sendText({ ...input, to }, f.request);
   assert.equal(f.calls.length, 2); assert.equal(f.calls[1].body.to, '120363123456789@g.us');
 });
 test('sessão desconectada bloqueia antes da consulta e do envio', async () => {
@@ -101,5 +103,76 @@ test('prévia de documento não envia arquivo', async () => {
 test('documentos inválidos e consulta de grupo são bloqueados sem HTTP', async () => {
   for (const changed of [{ operation: 'document', media: 'file:///etc/passwd' }, { operation: 'check', to: '120363123456789@g.us' }, { operation: 'invalid' }]) {
     const f = fake(); await assert.rejects(sendText({ ...input, ...changed }, f.request)); assert.equal(f.calls.length, 0);
+  }
+});
+
+const lid = '123456789012345@lid';
+function receiptFixture(receipt, to = lid) {
+  const f = fake({response: {status: 'sent', message_id: 'TEST-123', to}});
+  const request = async (method, path, body, timeoutMs) => {
+    if (!path.includes('/store/chats/')) return f.request(method, path, body);
+    assert.equal(method, 'GET');
+    assert.ok(timeoutMs > 0 && timeoutMs <= 2000);
+    f.calls.push({method, path});
+    return {id: 'TEST-123', chat_jid: to, from_me: true, ...receipt};
+  };
+  return {request, calls: f.calls};
+}
+
+test('confirma o envio pelo LID registrado pelo provedor e só faz um envio', async () => {
+  const f = receiptFixture({status: 2});
+  const response = await sendText(input, f.request);
+  assert.equal(response.success, true);
+  assert.equal(response.sendStatus, 'sent');
+  assert.equal(response.deliveryStatus, 'unconfirmed');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+  assert.match(f.calls.at(-1).path, /123456789012345%40lid\/messages\/TEST-123$/);
+});
+
+test('um recibo de outra mensagem ou de uma mensagem recebida não confirma o envio', async () => {
+  for (const fields of [{id: 'OTHER'}, {chat_jid: '999999999999@lid'}, {from_me: false}]) {
+    const f = receiptFixture({status: 4, ...fields});
+    await assert.rejects(sendText(input, f.request), {code: 'DELIVERY_RECEIPT_MISMATCH'});
+  }
+});
+
+test('em grupos, o recibo do servidor é suficiente sem consultar participantes', async () => {
+  const to = '120363123456789@g.us';
+  const f = receiptFixture({status: 2}, to);
+  const reply = await sendText({...input, to}, f.request);
+  assert.equal(reply.sendStatus, 'sent');
+  assert.equal(reply.deliveryStatus, 'unconfirmed');
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/receipts')).length, 0);
+});
+
+test('uma mensagem com entrega ou leitura já registrada também teve o envio confirmado', async () => {
+  for (const status of [3, 4, 5]) {
+    const f = receiptFixture({status});
+    const reply = await sendText(input, f.request);
+    assert.equal(reply.sendStatus, 'sent');
+    assert.equal(f.calls.filter(c => c.path.includes('/store/chats/')).length, 1);
+  }
+});
+
+test('um ID criado localmente com recibo pendente não confirma o envio', async () => {
+  const f = receiptFixture({status: 1});
+  await assert.rejects(sendText(input, f.request, async () => {}), error => {
+    assert.equal(error.code, 'SEND_UNCONFIRMED');
+    assert.deepEqual(error.delivery, {accepted:false, messageId:'TEST-123', deliveryStatus:'unconfirmed'});
+    return true;
+  });
+  assert.equal(f.calls.filter(c => c.path.endsWith('/messages/text')).length, 1);
+});
+
+test('Waxum com confirmação explícita dispensa leitura posterior e a negativa não é sucesso', async () => {
+  const f = fake();
+  const sent = await sendText(input, f.request);
+  assert.equal(sent.sendStatus, 'sent');
+  assert.equal(f.calls.length, 3);
+  for (const [status, code] of [['unconfirmed', 'SEND_UNCONFIRMED'], ['rejected', 'SEND_REJECTED']]) {
+    const missed = fake({response:{status,server_ack:false,message_id:'TEST-123',to:lid}});
+    await assert.rejects(sendText(input, missed.request), error => error.code===code && error.delivery.accepted===false);
+    assert.equal(missed.calls.length, 3);
   }
 });

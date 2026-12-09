@@ -4,7 +4,7 @@ import { WaxumV4 } from './WaxumV4';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
+import { apiBase, confirmSend, fail, object, resolveTarget, sessionPath, WaxumError } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -15,6 +15,11 @@ const validatedOptions = OPERATIONS.map(([value, name]) => ({value, name, action
 const byId = new Map(actions.map(action => [action.id, action]));
 const globalActions = actions.filter(action => !action.path.includes('{sid}')).map(action => action.id);
 const isAvailable = (action: CatalogAction, channel: ApiChannel) => !action.channel || action.channel === channel;
+const webSendEndpoints = new Set([
+  'text', 'image', 'video', 'audio', 'document', 'sticker', 'location', 'poll',
+  'buttons', 'list', 'cta-url', 'quick-reply', 'contact', 'interactive',
+].map(operation => '/sessions/{sid}/messages/' + operation));
+const supportsDelivery = (action: CatalogAction) => action.method === 'POST' && webSendEndpoints.has(action.path);
 const argName = (field: CatalogField) => 'arg_' + field.name;
 const resourceId = (channel: ApiChannel, group: string) => channel + ':' + group;
 
@@ -185,6 +190,9 @@ export class WaxumV5 extends WaxumV4 {
         const selected = this.getNodeParameter('sessionId', index, '');
         const sessionId = typeof selected === 'string' ? selected : String(object(selected).value ?? '');
         const parts = await requestParts(this, index, action, sessionId, channel);
+        const sendOnWeb = channel === 'web' && supportsDelivery(action);
+        const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
+        const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const credentials = await this.getCredentials('waxumApi');
         const base = apiBase(String(credentials.baseUrl));
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
@@ -225,8 +233,16 @@ export class WaxumV5 extends WaxumV4 {
         const reply = object(data);
         const buttonAccepted = (operation === 'send/buttons' || operation === 'send/quick-reply') &&
           reply.status === 'sent' && typeof reply.message_id === 'string' && reply.message_id.length > 0;
+        const scheduled = sendOnWeb && Boolean(sendField('send_at')) && reply.status === 'pending' &&
+          typeof reply.schedule_id === 'string' && Boolean(reply.schedule_id.trim());
+        const confirmed = sendOnWeb && !scheduled;
+        if (confirmed) {
+          await confirmSend(path, expectedChat, reply, (method, url, _body, timeoutMs) =>
+            request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}));
+        }
         results.push({json: {success: true, provider: 'waxum', operation, data,
-          ...(buttonAccepted ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
+          ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
+          ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
           waxum: {sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
@@ -238,7 +254,8 @@ export class WaxumV5 extends WaxumV4 {
               'Waxum did not confirm the operation. Check the result before retrying.';
         const detail = new NodeOperationError(this.getNode(), message, {itemIndex: index, description: code});
         if (!this.continueOnFail()) throw detail;
-        results.push({json: {success: false, error: message, code}, pairedItem: {item: index},
+        results.push({json: {success: false, error: message, code,
+          ...(error instanceof WaxumError && error.delivery ? {uncertain: error.uncertain, ...error.delivery} : {})}, pairedItem: {item: index},
           ...(this.getNode().onError === 'continueErrorOutput' ? {error: detail} : {})});
       }
     }

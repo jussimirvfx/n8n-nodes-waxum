@@ -1,8 +1,9 @@
 import { sleep as n8nSleep } from 'n8n-workflow';
-import { checkSession, fail, object, recipient, resolveTarget, sessionPath, type Json, type Request } from './transport';
+import { checkSession, confirmSend, fail, object, recipient, resolveTarget, sessionPath, type Json, type Request } from './transport';
 
 export const MAX_BINARY_BYTES = 16 * 1024 * 1024;
 export const MEDIA_OPERATIONS = ['image', 'video', 'audio', 'sticker', 'document'];
+export const SEND_OPERATIONS = ['text', ...MEDIA_OPERATIONS, 'contact', 'location', 'poll', 'buttons'];
 export const NO_DESTINATION = ['sessionStatus', 'presence', 'listContacts', 'listChats', 'searchMessages', 'receipts', 'downloadMedia'];
 export const STORED_OPERATIONS = ['sessionStatus', 'listContacts', 'listChats', 'searchMessages', 'receipts'];
 export const OPERATIONS = [
@@ -173,6 +174,7 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
   // Validate all parameters before any request or effect.
   const target = NO_DESTINATION.includes(op) ? null : destination(input.to);
   if (target && (target.group || target.to.endsWith('@lid')) && ['check', 'contactInfo'].includes(op)) fail('INVALID_RECIPIENT', 'This lookup requires an individual phone number.');
+  const createsMessage = SEND_OPERATIONS.includes(op);
   const body = bodyFor(input);
   let method: 'GET' | 'POST' = 'POST', suffix = '', payload: Json | undefined, storedJid = '';
   const limit = ['listContacts', 'listChats', 'searchMessages'].includes(op) ? boundedNumber(f.limit ?? 50, 1, 200, 'Limit', true) : 0;
@@ -200,7 +202,7 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
     }
   }
   const mutates = !['contactInfo', 'profilePicture', 'listContacts', 'listChats', 'searchMessages', 'receipts', 'downloadMedia'].includes(op);
-  const sendsMessage = ['text', ...MEDIA_OPERATIONS, 'contact', 'location', 'poll', 'buttons', 'react', 'edit'].includes(op);
+  const sendsMessage = createsMessage || ['react', 'edit'].includes(op);
   if (input.options.validationOnly) return {success: true, provider: 'waxum', dryRun: true, messagesSent: 0, operation: op, sessionId: sid, sessionConnected: session.is_logged_in === true, recipientResolved: Boolean(target), preview: {method, path: path + suffix, canonicalTo: canonical || null}};
   if (mutates && delay) await sleep(delay);
   let response: unknown;
@@ -211,8 +213,15 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
   }
   const result = object(response), context = {sessionId: sid, ...(canonical ? {canonicalTo: canonical} : {})};
   if (sendsMessage) {
-    if (!result.message_id || typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent')) fail('SEND_UNCONFIRMED', 'Waxum did not confirm acceptance. Check the history before retrying.', true);
-    return {success: true, provider: 'waxum', operation: op, accepted: true, deliveryStatus: 'unconfirmed', data: {key: {id: result.message_id, fromMe: true, remoteJid: canonical.includes('@') ? canonical : canonical + '@s.whatsapp.net'}, status: 'PENDING', messageTimestamp: result.timestamp ?? null, waxum: result}, waxum: context};
+    if (!createsMessage && (typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent'))) {
+      fail('SEND_UNCONFIRMED', 'Waxum did not confirm the action. Check the history before retrying.', true);
+    }
+    if (createsMessage) await confirmSend(path, canonical, result, request, sleep);
+    return {success: true, provider: 'waxum', operation: op, accepted: true, deliveryStatus: 'unconfirmed',
+      ...(createsMessage ? {sendStatus: 'sent'} : {}),
+      data: {key: {id: result.message_id, fromMe: true, remoteJid: canonical.includes('@') ? canonical : canonical + '@s.whatsapp.net'},
+        status: 'PENDING',
+        messageTimestamp: result.timestamp ?? null, waxum: result}, waxum: context};
   }
   if (result.success === false) fail('ACTION_REJECTED', 'Waxum rejected the action. Check its configuration.');
   if (op === 'receipts') {

@@ -24,7 +24,7 @@ http.createServer(async (req, res) => {
     counts.sendAttempts++;
     if (body.text === 'SIMULAR_FALHA_HTTP') return reply(503, { error: 'mock failure, not a real WhatsApp send' });
     counts.accepted++;
-    return reply(200, { status: 'sent', message_id: 'MOCK-' + counts.sendAttempts, to: body.to, timestamp: Math.floor(Date.now() / 1000) });
+    return reply(200, { status: 'sent', server_ack: true, message_id: 'MOCK-' + counts.sendAttempts, to: body.to, timestamp: Math.floor(Date.now() / 1000) });
   }
   return reply(404, {});
 }).listen(3469, '127.0.0.1', save);

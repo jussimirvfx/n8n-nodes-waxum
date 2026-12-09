@@ -5,7 +5,7 @@ function fixture(override) {
  const calls=[]; const request=async(method,path,body)=>{calls.push({method,path,body});if(override){const out=await override(method,path,body);if(out!==undefined)return out;}
   if(path==='/sessions/teste')return{id:'teste',status:'logged_in',is_logged_in:true,phone_number:'12025550101'};
   if(path.endsWith('/contacts/check'))return{results:[{is_registered:true,phone:body.phones[0]}]};
-  if(path.includes('/messages/')&&!path.includes('/store/'))return{status:'sent',message_id:'MSG-TEST',timestamp:123};
+  if(path.includes('/messages/')&&!path.includes('/store/'))return{status:'sent',server_ack:true,message_id:'MSG-TEST',timestamp:123};
   if(path.endsWith('/receipts'))return[];
   return{success:true};};return{calls,request};
 }

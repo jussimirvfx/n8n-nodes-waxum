@@ -12,7 +12,8 @@ const { actions } = require('../dist/nodes/Waxum/catalog.generated');
 Module._load = load;
 const node = new WaxumV5();
 
-function context(values, provider, typeVersion = 5, response = {acknowledged: true}) {
+function context(values, provider, typeVersion = 5, response = provider === 'whatsapp_web' && values.operation.startsWith('send/')
+    ? {status:'sent',server_ack:true,message_id:'mock'} : {acknowledged:true}) {
   const calls = [];
   return {
     calls, getNodeParameter: (name, index, fallback) => values[name] ?? fallback,
@@ -43,7 +44,7 @@ function context(values, provider, typeVersion = 5, response = {acknowledged: tr
   };
 }
 function valueFor(field, action) {
-  if (field.name === 'to' && ['send/buttons', 'send/quick-reply'].includes(action)) return '551188880000';
+  if (field.name === 'to' && action.startsWith('send/')) return '551188880000';
   if (field.type === 'file') return 'data';
   if (field.type === 'select') return field.options[0];
   if (field.type === 'checkbox') return false;
@@ -165,7 +166,7 @@ test('botões Web enviam ao número cadastrado após a resolução do nono dígi
   const native = new WaxumV5(6);
   const params = {resource: 'web:send', operation: 'send/buttons', sessionId: 'session-demo',
     arg_to: '5547999990000', arg_text: 'Mensagem', arg_buttons: '[{"button_id":"sim","display_text":"Sim"}]'};
-  const execution = context(params, 'whatsapp_web', 6, {status: 'sent', message_id: 'mock'});
+  const execution = context(params, 'whatsapp_web', 6, {status: 'sent', server_ack:true, message_id: 'mock'});
   await native.execute.call(execution);
   assert.deepEqual(execution.calls.map(call => new URL(call.url).pathname), [
     '/api/v1/sessions/session-demo',
@@ -174,4 +175,28 @@ test('botões Web enviam ao número cadastrado após a resolução do nono dígi
   ]);
   assert.deepEqual(execution.calls[1].body, {phones: ['5547999990000']});
   assert.equal(execution.calls[2].body.to, '554799990000');
+});
+
+test('o envio Web usa o primeiro tique e o mesmo ID do único POST', async () => {
+  const native = new WaxumV5(6);
+  assert.equal(native.description.properties.some(property => property.name === 'deliveryTimeoutSeconds'), false);
+  const params = {resource:'web:send', operation:'send/text', sessionId:'session-demo',
+    arg_to:'551188880000', arg_text:'Mensagem'};
+  const lid = '123456789012345@lid';
+  const execution = context(params,'whatsapp_web',6,{status:'sent',message_id:'mock-id',to:lid});
+  const request = execution.helpers.httpRequestWithAuthentication;
+  execution.helpers.httpRequestWithAuthentication = async (type, call) => {
+    if (call.url.includes('/store/chats/')) {
+      assert.equal(type,'waxumApi');
+      execution.calls.push(call);
+      assert.match(call.url,/123456789012345%40lid\/messages\/mock-id$/);
+      return {id:'mock-id',chat_jid:lid,from_me:true,status:2};
+    }
+    return request(type,call);
+  };
+  const [[output]] = await native.execute.call(execution);
+  assert.equal(output.json.sendStatus,'sent');
+  assert.equal(output.json.deliveryStatus,'unconfirmed');
+  assert.equal(output.json.accepted,true);
+  assert.equal(execution.calls.filter(c=>c.method==='POST').length,1);
 });
