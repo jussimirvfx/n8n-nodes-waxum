@@ -234,7 +234,7 @@ export class WaxumV5 extends WaxumV4 {
         const sendOnWeb = channel === 'web' && sendsMessage;
         const visualFallback = typeVersion === 7 && sendsMessage && this.getNode().onError === 'continueErrorOutput';
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
-        const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
+        let expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const target = String(sendField('to') ?? '').trim();
         const attachedMediaId = channel === 'cloud' && ['image', 'video', 'audio', 'document', 'sticker']
           .some(key => object(sendField(key)).id);
@@ -272,13 +272,15 @@ export class WaxumV5 extends WaxumV4 {
           }
           parts.path = path + parts.path.slice(primaryPath.length);
         }
-        if (parts.path === path + '/messages/quick-reply' && channel === 'web') {
+        const resolveTextRecipient = typeVersion >= 9 && sendOnWeb && operation === 'send/text';
+        if (resolveTextRecipient || (parts.path === path + '/messages/quick-reply' && channel === 'web')) {
           const body = object(parts.body);
           const target = destination(required(body.to, 'Recipient'));
           const resolved = await resolveTarget(target, path, (method, lookupPath, data) =>
             request('waxumApi', {method, url: base + lookupPath, body: data as IDataObject,
               json: true, timeout: 10000, disableFollowRedirect: true}));
           body.to = resolved.canonicalTo;
+          expectedChat = resolved.canonicalTo;
         }
         const response = await request('waxumApi', {
           method: action.method, url: base + parts.path, ...(parts.body !== undefined ? {body: parts.body} : {}),

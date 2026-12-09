@@ -200,3 +200,39 @@ test('o envio Web usa o primeiro tique e o mesmo ID do único POST', async () =>
   assert.equal(output.json.accepted,true);
   assert.equal(execution.calls.filter(c=>c.method==='POST').length,1);
 });
+
+
+test('Text message v9 resolves the Brazilian phone before the single send request', async () => {
+  const native = new WaxumV5(9);
+  const params = {resource:'web:send', operation:'send/text', sessionId:'session-demo',
+    arg_to:'5547999990000', arg_text:'Mensagem'};
+  const execution = context(params,'whatsapp_web',9,{
+    status:'sent',server_ack:true,message_id:'mock',to:'554799990000@s.whatsapp.net',
+  });
+  const [[output]] = await native.execute.call(execution);
+  assert.deepEqual(execution.calls.map(call => [call.method, new URL(call.url).pathname]), [
+    ['GET', '/api/v1/sessions/session-demo'],
+    ['POST', '/api/v1/sessions/session-demo/contacts/check'],
+    ['POST', '/api/v1/sessions/session-demo/messages/text'],
+  ]);
+  assert.deepEqual(execution.calls[1].body,{phones:['5547999990000']});
+  assert.equal(execution.calls[2].body.to,'554799990000');
+  assert.equal(output.json.sendStatus,'sent');
+});
+
+test('Text message v9 blocks a mismatched phone before attempting to send', async () => {
+  const native = new WaxumV5(9);
+  const params = {resource:'web:send', operation:'send/text', sessionId:'session-demo',
+    arg_to:'5547999990000', arg_text:'Mensagem'};
+  const execution = context(params,'whatsapp_web',9);
+  const original = execution.helpers.httpRequestWithAuthentication;
+  execution.helpers.httpRequestWithAuthentication = async (credential, call) => {
+    const response = await original(credential,call);
+    return call.url.endsWith('/contacts/check')
+      ? {results:[{is_registered:true,jid:'554788880000@s.whatsapp.net'}]}
+      : response;
+  };
+  await assert.rejects(native.execute.call(execution));
+  assert.equal(execution.calls.length,2);
+  assert.equal(execution.calls.some(call=>call.url.endsWith('/messages/text')),false);
+});
