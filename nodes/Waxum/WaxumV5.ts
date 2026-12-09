@@ -1,12 +1,13 @@
-import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodePropertyOptions } from 'n8n-workflow';
+import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodeProperties, INodePropertyOptions, ISupplyDataFunctions, SupplyData } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
-import { fallbackInputs, fallbackSwitch, linkedFallback } from './fallbackSocket';
+import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackPriorityParameter, fallbackPriorityProperty, fallbackResource, fallbackSwitch, linkedFallback,
+  supplyFallbackSession } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
 import { MAX_BINARY_BYTES, OPERATIONS, SEND_OPERATIONS, destination, jsonField, replyButtonItems, required } from './actions';
-import { apiBase, canChangeSender, confirmSend, fail, loggedIn, object, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError } from './transport';
+import { apiBase, canChangeSender, confirmSend, fail, httpStatus, loggedIn, object, reportConfirmedSender, resolveTarget, selectSender, sessionPath, verifySenderPhone, WaxumError, type SenderSelection } from './transport';
 
 const channels = [
   {name: 'WhatsApp Web (Unofficial)', value: 'web'},
@@ -36,8 +37,10 @@ function operationFields(action: CatalogAction): INodeProperties[] {
       number: 'number', json: 'json', select: 'options'}[field.type] as INodeProperties['type'];
     const defaultValue = field.default ?? (field.type === 'checkbox' ? false
       : field.type === 'select' ? field.options?.[0] ?? '' : field.type === 'file' ? 'data' : '');
+    const isOptionalSendSetting = action.group === 'send' && !field.required && !field.in_path &&
+      (field.name === 'link_preview' || field.name === 'send_at');
     return {
-      name: argName(field), displayName: field.label || field.name, type,
+      name: argName(field), displayName: field.label || field.name, type: isOptionalSendSetting ? 'hidden' : type,
       default: defaultValue, required: field.required || field.in_path,
       displayOptions: {show: {operation: [action.id]}},
       placeholder: field.placeholder,
@@ -50,12 +53,12 @@ function operationFields(action: CatalogAction): INodeProperties[] {
   });
 }
 
-function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): INodeProperties[] {
+function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8 | 9): INodeProperties[] {
   const resources: INodePropertyOptions[] = [];
   const nativeResources = version >= 6;
   const properties: INodeProperties[] = [nativeResources
     ? {displayName: 'Category', name: 'resource', type: 'options',
-        default: 'web:info', noDataExpression: true, options: resources}
+        default: version === 9 ? fallbackResource : 'web:info', noDataExpression: true, options: resources}
     : {displayName: 'Channel', name: 'apiChannel', type: 'hidden', default: 'web',
         noDataExpression: true, options: [...channels]}];
   for (const {value: channel} of channels) {
@@ -92,6 +95,15 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): I
       });
     }
   }
+  if (version === 9) {
+    resources.push({name:fallbackPortName,value:fallbackResource});
+    properties.push(fallbackPriorityProperty);
+    // Honor any sender check saved by the previous release without showing it on new reserves.
+    properties.push({
+      displayName:'Expected Sender Phone Number', name:'expectedSenderPhone', type:'hidden', default:'',
+      displayOptions:{show:{resource:[fallbackResource]}},
+    });
+  }
   const legacyVisibility = nativeResources
     ? {resource: ['web:validated']} : {apiChannel: ['web'], category: [validatedCategory]};
   for (const property of legacy) {
@@ -114,7 +126,7 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8): I
     default: false, noDataExpression: true,
     description: 'Whether to allow this operation, which can delete data, change access, or interrupt sessions',
     displayOptions: {show: {operation: actions.filter(action => action.confirm).map(action => action.id)}}});
-  if (version === 8) properties.push(...fallbackSwitch(fallbackOperations));
+  if (version === 8 || version === 9) properties.push(...fallbackSwitch(fallbackOperations, version));
   return properties;
 }
 
@@ -171,17 +183,34 @@ async function requestParts(context: IExecuteFunctions, index: number, action: C
 }
 
 export class WaxumV5 extends WaxumV4 {
-  constructor(version: 5 | 6 | 7 | 8 = 5) {
+  constructor(version: 5 | 6 | 7 | 8 | 9 = 5) {
     super();
     this.description = {...this.description, version,
-      ...(version === 8 ? {inputs: fallbackInputs(fallbackOperations)} : {}),
+      ...(version === 8 || version === 9 ? {inputs: fallbackInputs(fallbackOperations, version)} : {}),
+      ...(version === 9 ? {
+        outputs: fallbackOutputs(),
+        subtitle: `={{ $parameter.resource === '${fallbackResource}'
+          ? '${fallbackPortName} · ' + ($parameter.${fallbackPriorityParameter} || 1)
+          : $parameter.operation }}`,
+      } : {}),
       properties: catalogProperties(this.description.properties, version)};
+  }
+
+  async supplyData(this: ISupplyDataFunctions, itemIndex: number): Promise<SupplyData> {
+    if (this.getNode().typeVersion < 9 || this.getNodeParameter('resource', itemIndex, fallbackResource) !== fallbackResource) {
+      throw new NodeOperationError(this.getNode(), 'Choose Fallback Error in Category to use this Waxum node as a reserve.');
+    }
+    return supplyFallbackSession(this, itemIndex);
   }
 
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     if (!this.getInputData().length) return [[]];
-    const operation = String(this.getNodeParameter('operation', 0));
     const typeVersion = this.getNode().typeVersion;
+    if (typeVersion >= 9) {
+      const resource = this.getNodeParameter('resource', 0, fallbackResource);
+      if (resource === fallbackResource) throw new NodeOperationError(this.getNode(), 'This Waxum node supplies the reserve session to the connected sender.');
+    }
+    const operation = String(this.getNodeParameter('operation', 0));
     const [channel, category] = typeVersion >= 6
       ? String(this.getNodeParameter('resource', 0)).split(':')
       : [this.getNodeParameter('apiChannel', 0, 'web'), this.getNodeParameter('category', 0)];
@@ -207,7 +236,7 @@ export class WaxumV5 extends WaxumV4 {
         const sendOnWeb = channel === 'web' && sendsMessage;
         const visualFallback = typeVersion === 7 && sendsMessage && this.getNode().onError === 'continueErrorOutput';
         const sendField = (key: string) => parts.body instanceof FormData ? parts.body.get(key) : object(parts.body)[key];
-        const expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
+        let expectedChat = sendOnWeb ? destination(required(sendField('to'), 'Recipient')).to : '';
         const target = String(sendField('to') ?? '').trim();
         const attachedMediaId = channel === 'cloud' && ['image', 'video', 'audio', 'document', 'sticker']
           .some(key => object(sendField(key)).id);
@@ -220,6 +249,7 @@ export class WaxumV5 extends WaxumV4 {
         const request = this.helpers.httpRequestWithAuthentication.bind(this);
         let path = '';
         let sender: {sessionId?: string; fallbackFromSessionId?: string} = {};
+        let selectedSender: SenderSelection | undefined;
         if (action.path.includes('{sid}')) {
           const primaryPath = sessionPath(primaryId);
           const expectedProvider = channel === 'cloud' ? 'whatsapp_cloud' : 'whatsapp_web';
@@ -240,18 +270,21 @@ export class WaxumV5 extends WaxumV4 {
           });
           path = sessionPath(selection.sessionId);
           if (sendsMessage) {
+            selectedSender = selection;
             const {sessionId, fallbackFromSessionId} = selection;
             sender = {sessionId, ...(fallbackFromSessionId ? {fallbackFromSessionId} : {})};
           }
           parts.path = path + parts.path.slice(primaryPath.length);
         }
-        if (parts.path === path + '/messages/quick-reply' && channel === 'web') {
+        const resolveTextRecipient = typeVersion >= 9 && sendOnWeb && operation === 'send/text';
+        if (resolveTextRecipient || (parts.path === path + '/messages/quick-reply' && channel === 'web')) {
           const body = object(parts.body);
           const target = destination(required(body.to, 'Recipient'));
           const resolved = await resolveTarget(target, path, (method, lookupPath, data) =>
             request('waxumApi', {method, url: base + lookupPath, body: data as IDataObject,
               json: true, timeout: 10000, disableFollowRedirect: true}));
           body.to = resolved.canonicalTo;
+          expectedChat = resolved.canonicalTo;
         }
         const response = await request('waxumApi', {
           method: action.method, url: base + parts.path, ...(parts.body !== undefined ? {body: parts.body} : {}),
@@ -279,14 +312,17 @@ export class WaxumV5 extends WaxumV4 {
           await confirmSend(path, expectedChat, reply, (method, url, _body, timeoutMs) =>
             request('waxumApi', {method, url: base + url, json: true, timeout: timeoutMs, disableFollowRedirect: true}));
         }
+        const sentBy = confirmed && selectedSender && typeVersion >= 9
+          ? reportConfirmedSender(selectedSender, reply.message_id) : undefined;
         results.push({json: {success: true, provider: 'waxum', operation, data,
+          ...(sentBy ? {sentBy} : {}),
           ...(buttonAccepted || confirmed ? {accepted: true, deliveryStatus: 'unconfirmed'} : {}),
           ...(confirmed ? {sendStatus: 'sent'} : scheduled ? {sendStatus: 'scheduled', accepted: false} : {}),
           waxum: {...sender, sourceWorkflowId: this.getWorkflow().id, sourceExecutionId: this.getExecutionId(), sourceNodeId: this.getNode().id}},
           pairedItem: {item: index}, ...(binary ? {binary} : {})});
       } catch (error) {
         const code = error instanceof WaxumError ? error.code : 'WAXUM_API_ERROR';
-        const status = Number(object(error).httpCode ?? object(error).statusCode);
+        const status = httpStatus(error);
         const message = error instanceof WaxumError ? error.message :
           status === 401 || status === 403 ? 'The Waxum credential does not have permission for this operation or session.' :
             Number.isInteger(status) && status >= 400 && status <= 599 ? 'Waxum returned HTTP ' + status + '.' :

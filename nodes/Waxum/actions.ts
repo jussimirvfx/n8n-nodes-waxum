@@ -1,5 +1,5 @@
 import { sleep as n8nSleep } from 'n8n-workflow';
-import { canChangeSender, checkSession, confirmSend, fail, object, recipient, resolveTarget, selectSender, sessionPath, type Json, type Request } from './transport';
+import { canChangeSender, checkSession, confirmSend, fail, object, recipient, reportConfirmedSender, resolveTarget, selectSender, sessionPath, type Json, type Request } from './transport';
 
 export const MAX_BINARY_BYTES = 16 * 1024 * 1024;
 export const MEDIA_OPERATIONS = ['image', 'video', 'audio', 'sticker', 'document'];
@@ -190,8 +190,9 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
   const delay = boundedNumber(input.options.delayMs ?? 0, 0, 10000, 'Delay Before Action', true);
   const viableFallback = createsMessage && target && !input.options.validationOnly && canChangeSender(target.to, input.options.replyTo)
     ? input.fallbackSessions : undefined;
-  const {session, sessionId: sid, ...sender} = await selectSender(primaryId, input.options.expectedSenderPhone, viableFallback,
+  const selection = await selectSender(primaryId, input.options.expectedSenderPhone, viableFallback,
     (id, phone, hasFallback) => checkSession(id, phone, request, !STORED_OPERATIONS.includes(op), hasFallback ? 'whatsapp_web' : undefined));
+  const {session, sessionId: sid, fallbackFromSessionId} = selection;
   const path = sessionPath(sid);
   if (op === 'sessionStatus') return {success: true, provider: 'waxum', operation: op, data: session, waxum: {sessionId: sid}};
   let canonical = '';
@@ -216,13 +217,15 @@ export async function runAction(input: ActionInput, request: Request, sleep = n8
     if (mutates) fail('ACTION_UNCERTAIN', 'Waxum did not confirm the action. Check the history before retrying to avoid duplicates.', true);
     return fail('QUERY_FAILED', 'The Waxum lookup failed. Check the session and input fields.');
   }
-  const result = object(response), context = {sessionId: sid, ...sender, ...(canonical ? {canonicalTo: canonical} : {})};
+  const result = object(response), context = {sessionId: sid, ...(fallbackFromSessionId ? {fallbackFromSessionId} : {}), ...(canonical ? {canonicalTo: canonical} : {})};
   if (sendsMessage) {
     if (!createsMessage && (typeof result.message_id !== 'string' || !result.message_id.trim() || (result.status !== undefined && result.status !== 'sent'))) {
       fail('SEND_UNCONFIRMED', 'Waxum did not confirm the action. Check the history before retrying.', true);
     }
     if (createsMessage) await confirmSend(path, canonical, result, request, sleep);
+    const sentBy = createsMessage && selection.trace ? reportConfirmedSender(selection, result.message_id) : undefined;
     return {success: true, provider: 'waxum', operation: op, accepted: true, deliveryStatus: 'unconfirmed',
+      ...(sentBy ? {sentBy} : {}),
       ...(createsMessage ? {sendStatus: 'sent'} : {}),
       data: {key: {id: result.message_id, fromMe: true, remoteJid: canonical.includes('@') ? canonical : canonical + '@s.whatsapp.net'},
         status: 'PENDING',

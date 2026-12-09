@@ -1,3 +1,4 @@
+import type { IDataObject } from 'n8n-workflow';
 import { sleep as n8nSleep } from 'n8n-workflow';
 export type Json = Record<string, unknown>;
 export type Request = (method: 'GET' | 'POST', path: string, body?: Json, timeoutMs?: number) => Promise<unknown>;
@@ -28,6 +29,11 @@ export function object(value: unknown): Json {
 
 export function fail(code: string, message: string, uncertain = false): never { throw new WaxumError(code, message, uncertain); }
 
+export function httpStatus(error: unknown): number {
+  const value = object(error);
+  return Number(value.httpCode ?? value.statusCode ?? object(value.response).status);
+}
+
 export function sessionPath(sessionId: string): string {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) fail('INVALID_SESSION', 'Enter a Waxum session ID containing only ASCII letters, numbers, hyphens, or underscores.');
   return '/sessions/' + encodeURIComponent(sessionId);
@@ -37,45 +43,87 @@ export function canChangeSender(to: string, replyTo: unknown, sendAt?: unknown):
   return !to.endsWith('@lid') && !replyTo && !sendAt;
 }
 
+interface ReserveTrace {
+  nodeName: string;
+  priority: number;
+  recordSent: (receipt: IDataObject) => void;
+}
+
+export interface SenderSelection {
+  session: Json;
+  sessionId: string;
+  fallbackFromSessionId?: string;
+  trace?: ReserveTrace;
+}
+
+function reserveTrace(value: unknown): ReserveTrace | undefined {
+  const {nodeName, priority, recordSent} = object(value);
+  if (typeof nodeName === 'string' && typeof priority === 'number' && typeof recordSent === 'function') {
+    return {nodeName, priority, recordSent:recordSent as ReserveTrace['recordSent']};
+  }
+}
+
+export function reportConfirmedSender(selection: SenderSelection, messageId: unknown): IDataObject {
+  const {session, sessionId, fallbackFromSessionId, trace} = selection;
+  const sentBy = {
+    sessionId,
+    sessionName: typeof session.name === 'string' && session.name.trim() ? session.name.trim() : sessionId,
+    fallbackUsed: Boolean(fallbackFromSessionId),
+    ...(trace ? {fallbackNode:trace.nodeName, priority:trace.priority} : {}),
+  };
+  if (trace) {
+    try {
+      trace.recordSent({success:true, sendStatus:'sent', deliveryStatus:'unconfirmed',
+        messageId: typeof messageId === 'string' ? messageId : null, sentBy});
+    } catch {
+      // An execution log failure must not turn a confirmed send into a retry.
+    }
+  }
+  return sentBy;
+}
+
 /** Resolves an available sender before any send request. */
 export async function selectSender(
   primaryId: string, expectedPhone: string | undefined, fallback: unknown,
   check: (id: string, expectedPhone: string | undefined, hasFallback: boolean) => Promise<Json>,
-) {
+): Promise<SenderSelection> {
   const loadFallback = typeof fallback === 'function' ? fallback as () => Promise<unknown> : undefined;
   const reserves = (configuration: unknown) => {
     const sessions = object(configuration).sessions;
     if (!Array.isArray(sessions)) return [];
     const reserved = new Set([primaryId]);
     return sessions.map(raw => {
-      const {sessionId, expectedSenderPhone} = object(raw);
+      const {sessionId, expectedSenderPhone, trace} = object(raw);
       const id = String(typeof sessionId === 'string' ? sessionId : object(sessionId).value ?? '').trim();
       sessionPath(id);
       if (reserved.has(id)) fail('DUPLICATE_FALLBACK_SESSION', 'Choose different primary and fallback sessions.');
       reserved.add(id);
-      return {id, expectedPhone: typeof expectedSenderPhone === 'string' ? expectedSenderPhone.trim() : undefined};
+      return {id, expectedPhone: typeof expectedSenderPhone === 'string' ? expectedSenderPhone.trim() : undefined,
+        trace:reserveTrace(trace)};
     });
   };
   const candidates = reserves(fallback);
   const hasFallback = Boolean(loadFallback) || candidates.length > 0;
-  const isDisconnected = (error: unknown) => error instanceof WaxumError &&
-    error.code === 'SESSION_DISCONNECTED' && !error.uncertain;
+  // These errors come from checking a session, before a message can be submitted.
+  const isUnavailable = (error: unknown) => error instanceof WaxumError
+    ? !error.uncertain && (error.code === 'SESSION_DISCONNECTED' || error.code === 'SESSION_NOT_FOUND')
+    : httpStatus(error) === 404;
   try {
     return {session: await check(primaryId, expectedPhone, hasFallback), sessionId:primaryId};
   } catch (error) {
-    if (!hasFallback || !isDisconnected(error)) throw error;
+    if (!hasFallback || !isUnavailable(error)) throw error;
   }
 
   for (const candidate of loadFallback ? reserves(await loadFallback()) : candidates) {
     const {id, expectedPhone:phone} = candidate;
     try {
       const session = await check(id, phone, true);
-      return {session, sessionId:id, fallbackFromSessionId:primaryId};
+      return {session, sessionId:id, fallbackFromSessionId:primaryId, trace:candidate.trace};
     } catch (error) {
-      if (!isDisconnected(error)) throw error;
+      if (!isUnavailable(error)) throw error;
     }
   }
-  return fail('FALLBACK_UNAVAILABLE', 'The primary and fallback sessions are disconnected. No message was sent.');
+  return fail('FALLBACK_UNAVAILABLE', 'The primary and fallback sessions are unavailable. No message was sent.');
 }
 
 export function loggedIn(session: Json): boolean {
@@ -95,7 +143,8 @@ export async function checkSession(sessionId: string, expectedPhone: string | un
   let session: Json;
   try { session = object(await request('GET', sessionPath(sessionId))); }
   catch (error) {
-    if (error instanceof WaxumError) return fail(error.code, error.message, error.uncertain);
+    if (error instanceof WaxumError) throw error;
+    if (httpStatus(error) === 404) return fail('SESSION_NOT_FOUND', 'The session was not found. No message was sent.');
     return fail('SESSION_CHECK_FAILED', 'The session check failed. No message was sent.');
   }
   if (expectedProvider && session.provider !== expectedProvider) fail('CHANNEL_MISMATCH', 'The selected session belongs to another channel.');
@@ -241,7 +290,7 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 10000) fail('INVALID_DELAY', 'Enter a delay from 0 to 10,000 ms.');
   const viableFallback = operation !== 'check' && !options.validationOnly && canChangeSender(target.to, undefined)
     ? input.fallbackSessions : undefined;
-  const {session: _session, sessionId, ...sender} = await selectSender(primaryId, options.expectedSenderPhone, viableFallback,
+  const {sessionId, fallbackFromSessionId} = await selectSender(primaryId, options.expectedSenderPhone, viableFallback,
     (id, phone, hasFallback) => checkSession(id, phone, request, true, hasFallback ? 'whatsapp_web' : undefined));
   const path = sessionPath(sessionId);
   const { canonicalTo, exists } = await resolveTarget(target, path, request, operation === 'check');
@@ -267,5 +316,5 @@ export async function sendText(input: SendInput, request: Request, sleep = n8nSl
   return { success: true, provider: 'waxum', accepted: true, sendStatus: 'sent', deliveryStatus: 'unconfirmed',
     data: { key: { id: response.message_id, fromMe: true, remoteJid: target.group ? target.to : target.to + '@s.whatsapp.net' },
       message: operation === 'text' ? { conversation: input.text } : { documentMessage: { fileName: input.fileName, caption: input.caption } }, messageTimestamp: response.timestamp ?? null,
-      status: 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo, ...sender } };
+      status: 'PENDING', waxum: response }, waxum: { sessionId, canonicalTo, ...(fallbackFromSessionId ? {fallbackFromSessionId} : {}) } };
 }

@@ -51,7 +51,7 @@ An immediate WhatsApp Web send succeeds as soon as the WhatsApp server acknowled
 
 ### Connected fallback session
 
-In Waxum version 8, turn on **Enable Fallback Session** at the bottom of **Parameters**. Click **+** on the **Fallback** connector below the node and add **Waxum Fallback**. Select the same credential and the reserve session in that sub-node.
+Turn on **Enable Fallback Session** at the bottom of **Parameters**. Click **+** on the **Fallback Error** connector below the sender and add **Waxum**. Waxum opens in the **Fallback Error** category. Select the same credential and choose a reserve session. Use **+** again to add more reserves. Set each reserve’s **Priority** to control the order. The lowest number goes first. Reserves with the same priority are tried from left to right on the canvas. Workflows with the previous **Waxum Fallback** node can still use it.
 
 The sub-node supplies the reserve session only. The main Waxum node retains the original recipient and content and uses the reserve if the primary session is confirmed disconnected before dispatch. An uncertain send remains an error.
 
@@ -65,7 +65,7 @@ The reserve uses the original evaluated message parameters. It only attempts sen
 
 ### Fallback sessions on earlier versions
 
-For immediate sends, select **Add Fallback Session** and choose a reserve from the same Waxum credential. If the primary session is disconnected before sending, the node checks reserves in order and uses the same message, media, and recipient. The response identifies the selected sender in `waxum.sessionId` and the primary in `waxum.fallbackFromSessionId` when a reserve is used. Uncertain sends, scheduled sends, and sender-specific message or media references are excluded.
+For immediate sends, select **Add Fallback Session** and choose a reserve from the same Waxum credential. If the primary session is missing or disconnected before sending, the node checks reserves in order and uses the same message, media, and recipient. The response identifies the selected sender in `waxum.sessionId` and the primary in `waxum.fallbackFromSessionId` when a reserve is used. Uncertain sends, scheduled sends, and sender-specific message or media references are excluded.
 
 ## API documentation
 
