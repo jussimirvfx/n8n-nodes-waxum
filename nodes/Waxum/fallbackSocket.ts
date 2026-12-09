@@ -8,6 +8,8 @@ const fallbackWaxumTypes = packages.map(name => name + '.waxumFallback');
 export const fallbackConnectionType = NodeConnectionTypes.AiTool;
 export const fallbackResource = 'fallback:session';
 export const fallbackPortName = 'Fallback Error';
+const fallbackPriorityParameter = 'fallbackPriority';
+const defaultFallbackPriority = 1;
 
 export const fallbackOutput = {type:fallbackConnectionType, displayName:'Fallback', maxConnections:1,
   filter:{nodes:primaryWaxumTypes}};
@@ -44,11 +46,33 @@ export function fallbackSwitch(operations: string[], version: 8 | 9): INodePrope
   ];
 }
 
+export const fallbackPriorityProperty: INodeProperties = {
+  displayName: 'Priority',
+  name: fallbackPriorityParameter,
+  type: 'number',
+  default: defaultFallbackPriority,
+  typeOptions: {minValue: 1, numberPrecision: 0},
+  noDataExpression: true,
+  description: 'Lower numbers are tried first. With the same priority, the saved connection order is used.',
+  displayOptions: {show: {resource: [fallbackResource]}},
+};
+
+function reservePriority(value: unknown): number {
+  if (value === undefined) return defaultFallbackPriority;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    return fail('INVALID_FALLBACK_PRIORITY', 'Enter a positive whole number for fallback priority.');
+  }
+  return value;
+}
+
 export function supplyFallbackSession(context: ISupplyDataFunctions, itemIndex: number): SupplyData {
   const value = context.getNodeParameter('sessionId', itemIndex, '');
   const sessionId = (typeof value === 'string' ? value : String(object(value).value ?? '')).trim();
   sessionPath(sessionId);
-  return {response:{kind:'waxum-fallback-session',sessionId,
+  const priority = context.getNode().typeVersion >= 9
+    ? reservePriority(context.getNodeParameter(fallbackPriorityParameter, itemIndex, defaultFallbackPriority))
+    : defaultFallbackPriority;
+  return {response:{kind:'waxum-fallback-session',sessionId,priority,
     credentialId:context.getNode().credentials?.waxumApi?.id,
     expectedSenderPhone:context.getNodeParameter('expectedSenderPhone', itemIndex, '')}};
 }
@@ -72,8 +96,10 @@ export function linkedFallback(context: IExecuteFunctions, itemIndex: number) {
         return fail('FALLBACK_CREDENTIAL_MISMATCH', 'Select the same Waxum credential in the main and fallback nodes.');
       }
       sessionPath(selected.sessionId);
-      return {sessionId:selected.sessionId,expectedSenderPhone:selected.expectedSenderPhone};
+      return {sessionId:selected.sessionId,expectedSenderPhone:selected.expectedSenderPhone,
+        priority:reservePriority(selected.priority)};
     });
+    sessions.sort((a, b) => a.priority - b.priority);
     return {sessions};
   };
 }

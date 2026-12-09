@@ -2,7 +2,7 @@ import type { IDataObject, IExecuteFunctions, INodeExecutionData, INodePropertie
 import { NodeOperationError } from 'n8n-workflow';
 import { WaxumV4 } from './WaxumV4';
 import { fallbackSessionsProperty } from './sessionOptions';
-import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackResource, fallbackSwitch, linkedFallback,
+import { fallbackInputs, fallbackOutputs, fallbackPortName, fallbackPriorityProperty, fallbackResource, fallbackSwitch, linkedFallback,
   supplyFallbackSession } from './fallbackSocket';
 import { actions, categories } from './catalog.generated';
 import type { ApiChannel, CatalogAction, CatalogField } from './catalog-types';
@@ -95,6 +95,7 @@ function catalogProperties(legacy: INodeProperties[], version: 5 | 6 | 7 | 8 | 9
   }
   if (version === 9) {
     resources.push({name:fallbackPortName,value:fallbackResource});
+    properties.push(fallbackPriorityProperty);
     // Honor any sender check saved by the previous release without showing it on new reserves.
     properties.push({
       displayName:'Expected Sender Phone Number', name:'expectedSenderPhone', type:'hidden', default:'',

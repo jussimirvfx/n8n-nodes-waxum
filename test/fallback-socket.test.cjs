@@ -223,3 +223,33 @@ test('a validação de número anteriormente salva na reserva continua ativa', a
   assert.deepEqual(f.sessionChecks,[mainId,reserveId]);
   assert.equal(f.posts.length,0);
 });
+
+
+test('a prioridade vence a ordem das conexões e avança quando a primeira reserva está desconectada', async () => {
+  const reserves=[
+    {...reserveData('leads-3'),priority:2},
+    {...reserveData('leads-2'),priority:1},
+  ];
+  const first=setup({typeVersion:9,substitute:reserves,onlineReserves:['leads-2','leads-3']});
+  await first.run();
+  assert.deepEqual(first.sessionChecks,[mainId,'leads-2']);
+  assert.equal(first.posts[0].path,'/api/v1/sessions/leads-2/messages/text');
+
+  const second=setup({typeVersion:9,substitute:reserves,onlineReserves:['leads-3']});
+  await second.run();
+  assert.deepEqual(second.sessionChecks,[mainId,'leads-2','leads-3']);
+  assert.deepEqual(second.posts,[{path:'/api/v1/sessions/leads-3/messages/text',
+    body:{to:group,text:'Texto original',link_preview:false}}]);
+});
+
+test('a configuração da reserva fornece a prioridade escolhida e rejeita valores inválidos', async () => {
+  const node=nodeTypes.getByNameAndVersion(mainType,9);
+  const contextForPriority=priority=>({
+    getNode:()=>originalWaxumReserve,
+    getNodeParameter:(key,_index,defaultValue)=>key==='fallbackPriority' ? priority
+      : originalWaxumReserve.parameters[key] ?? defaultValue,
+  });
+  const data=await node.supplyData.call(contextForPriority(2),0);
+  assert.equal(data.response.priority,2);
+  await assert.rejects(node.supplyData.call(contextForPriority(0),0),{code:'INVALID_FALLBACK_PRIORITY'});
+});
