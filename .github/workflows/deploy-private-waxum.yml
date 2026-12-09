@@ -1,0 +1,47 @@
+name: Atualizar Waxum privado no n8n
+
+on:
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'verify testa o pacote atual ou candidato; sync aplica a versão estável'
+        type: choice
+        options: [verify, sync]
+        default: verify
+
+permissions: {}
+
+concurrency:
+  group: waxum-private-n8n-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'jussimirvfx/n8n-nodes-waxum' && github.ref == 'refs/heads/main'
+    environment: waxum-n8n-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Acionar a atualização restrita na VPS
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ secrets.WAXUM_DEPLOY_HOST }}
+          DEPLOY_KEY: ${{ secrets.WAXUM_DEPLOY_SSH_KEY }}
+          DEPLOY_HOST_KEY: ${{ secrets.WAXUM_DEPLOY_HOST_KEY }}
+          MODE: ${{ inputs.mode || 'sync' }}
+        run: |
+          set -eu
+          case "$MODE" in verify|sync) ;; *) exit 1 ;; esac
+          : "${DEPLOY_HOST:?}" "${DEPLOY_KEY:?}" "${DEPLOY_HOST_KEY:?}"
+          umask 077
+          scratch="$(mktemp -d)"
+          trap 'rm -f "$scratch/key" "$scratch/hosts"; rmdir "$scratch"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$scratch/key"
+          printf '%s\n' "$DEPLOY_HOST_KEY" > "$scratch/hosts"
+          ssh -T -F /dev/null -i "$scratch/key" \
+            -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$scratch/hosts" \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+            "root@$DEPLOY_HOST" "$MODE"
