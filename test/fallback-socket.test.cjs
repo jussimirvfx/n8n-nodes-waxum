@@ -128,11 +128,12 @@ test('o seletor do conector aceita Waxum e o mesmo tipo muda de papel pela categ
   assert.ok(packageNodes[reserveType].description.hidden);
   assert.ok(description.outputs.includes('ai_tool'));
   const category=description.properties.find(property=>property.name==='resource');
-  assert.ok(category.options.some(option=>option.value==='fallback:session'));
-  const initial={...originalWaxumReserve,parameters:{resource:category.default}};
+  assert.equal(category.default,'fallback:session');
+  assert.ok(category.options.some(option=>option.value===category.default));
+  const initial={...originalWaxumReserve,parameters:{}};
   const selected={...originalWaxumReserve};
   const sender=makeMain({enableFallback:true},9);
-  for (const [node, expected] of [[initial,['main','ai_tool']], [selected,['ai_tool']], [sender,['main']]]) {
+  for (const [node, expected] of [[initial,['ai_tool']], [selected,['ai_tool']], [sender,['main']]]) {
     const workflow=new Workflow({id:'01',name:'Canvas simulado',nodes:[node],connections:{},active:false,nodeTypes});
     assert.deepEqual(NodeHelpers.getNodeOutputs(workflow,node,description)
       .map(output=>typeof output==='string'?output:output.type),expected);

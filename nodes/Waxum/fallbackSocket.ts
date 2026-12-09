@@ -7,7 +7,6 @@ export const primaryWaxumTypes = packages.map(name => name + '.waxum');
 const fallbackWaxumTypes = packages.map(name => name + '.waxumFallback');
 export const fallbackConnectionType = NodeConnectionTypes.AiTool;
 export const fallbackResource = 'fallback:session';
-export const unconfiguredResource = 'setup';
 
 export const fallbackOutput = {type:fallbackConnectionType, displayName:'Fallback', maxConnections:1,
   filter:{nodes:primaryWaxumTypes}};
@@ -15,10 +14,9 @@ export const fallbackOutput = {type:fallbackConnectionType, displayName:'Fallbac
 export function fallbackOutputs(): INodeTypeDescription['outputs'] {
   const main = JSON.stringify([NodeConnectionTypes.Main]);
   const reserve = JSON.stringify([fallbackOutput], null, 2);
-  const unconfigured = JSON.stringify([NodeConnectionTypes.Main, fallbackOutput], null, 2);
-  // The n8n picker initially adds the node without an action when opened from the lower port.
-  return `={{ $parameter.resource === ${JSON.stringify(fallbackResource)} ? ${reserve}
-    : $parameter.resource === ${JSON.stringify(unconfiguredResource)} ? ${unconfigured} : ${main} }}`;
+  // The lower connector's picker adds an unconfigured Waxum, while ordinary actions set a category.
+  return `={{ (!$parameter.resource || $parameter.resource === ${JSON.stringify(fallbackResource)})
+    ? ${reserve} : ${main} }}`;
 }
 
 export function fallbackInputs(operations: string[], version: 8 | 9): INodeTypeDescription['inputs'] {
@@ -35,7 +33,7 @@ export function fallbackSwitch(operations: string[], version: 8 | 9): INodePrope
     {displayName:'Enable Fallback Session', name:'enableFallback', type:'boolean', default:false,
       noDataExpression:true, displayOptions:{show:{operation:operations}}},
     {displayName:version === 8 ? 'Connect a Waxum node below this node on the canvas.'
-      : 'Connect Waxum below this node and choose Fallback Session in Category.',
+      : 'Add Waxum from the Fallback connector below this node.',
       name:'fallbackSocketNotice', type:'notice', default:'', displayOptions:{show:{operation:operations,enableFallback:[true]}}},
   ];
 }
